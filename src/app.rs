@@ -29,6 +29,11 @@ mod installui;
 mod albumname;
 
 // Palette (original design).
+/// Where people can support the project.
+const COFFEE_URL: &str = "https://buymeacoffee.com/rjauk";
+/// Where people report bugs and ask for features.
+const ISSUES_URL: &str = "https://github.com/rjauk/disc-harbor/tree/main#reporting-bugs-and-asking-for-features";
+
 const BG: Color32 = Color32::from_rgb(0x10, 0x13, 0x17);
 const PANEL: Color32 = Color32::from_rgb(0x17, 0x1b, 0x21);
 const PANEL2: Color32 = Color32::from_rgb(0x1e, 0x23, 0x2b);
@@ -399,6 +404,9 @@ impl App {
             // The offer to install, and its window, as on another computer.
             app.install.preview = true;
             app.install.open = true;
+        }
+        if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_HELP").is_some() {
+            app.show_help = true;
         }
         if std::env::var_os("DISC_HARBOR_PREVIEW_DELETE").is_some() && app.shot.is_some() {
             app.preview_delete();
@@ -1806,6 +1814,18 @@ impl App {
                         ui.label(RichText::new("MiniDisc music manager").size(11.0).color(DIM));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // A quiet "support the project" link, right of Help.
+                        let coffee = ui
+                            .add(egui::Label::new(RichText::new("Buy me a coffee").size(11.0).color(DIM)).sense(Sense::click()))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Disc Harbor is free. If you'd like to support it, you can buy the developer a coffee (opens in your browser).");
+                        if coffee.hovered() {
+                            ui.painter().hline(coffee.rect.x_range(), coffee.rect.bottom(), egui::Stroke::new(1.0, DIM));
+                        }
+                        if coffee.clicked() {
+                            crate::install::open_web(COFFEE_URL);
+                        }
+                        ui.add_space(4.0);
                         if ui.button("Help").clicked() {
                             self.show_help = true;
                         }
@@ -4220,7 +4240,32 @@ impl App {
         if self.show_help {
             let mut open = true;
             egui::Window::new("Help").open(&mut open).collapsible(false).default_width(520.0).show(ctx, |ui| {
-                egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+                // Bugs and ideas: at the top, so it's easy to find.
+                egui::Frame::new().fill(PANEL2).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("Report a bug or ask for a feature").strong().size(15.0));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "Disc Harbor {} is beta software, free to use and offered without support. Found a problem or have an idea? Tell us on GitHub (a free GitHub account is needed); say which recorder you used and what happened.",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .color(DIM),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new("Report a bug or ask for a feature").color(BG).strong()).fill(ACCENT)).on_hover_text(ISSUES_URL).clicked() {
+                            crate::install::open_web(ISSUES_URL);
+                        }
+                        if ui.button("Buy me a coffee").on_hover_text(COFFEE_URL).clicked() {
+                            crate::install::open_web(COFFEE_URL);
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
                     ui.label(RichText::new("Connecting a recorder").strong().size(15.0));
                     ui.label("1. Plug the recorder in with its USB cable, switch it on and insert a disc.");
                     ui.label("2. Windows: the recorder needs the generic \"WinUSB\" driver once. When you plug it in for the first time, Disc Harbor offers a \"Set up USB driver\" button: it attaches the WinUSB driver that comes with Windows (choose Yes when Windows asks). No extra tools, old Sony software or Sony drivers are needed.");
