@@ -42,6 +42,11 @@ builds and fix what fails. It needs two things from you:
 Then say whether the project should be **private** or **public**, and what
 to call it (e.g. `disc-harbor`).
 
+You can also upload yourself without GitHub Desktop: double-click
+**Publish to GitHub.cmd** in the app folder. The first time it creates the
+private project `disc-harbor` and uploads everything; after that it sends
+the saved changes (and version tags). It then opens the builds page.
+
 ## Releasing a new version
 
 1. In `Cargo.toml`, change `version = "0.1.0"` to the new number, e.g.
