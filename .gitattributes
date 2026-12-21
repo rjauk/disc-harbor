@@ -1,0 +1,16 @@
+# Scripts and files used on Linux and macOS keep Unix line endings even
+# when uploaded from Windows (bash can't run a script with Windows ones).
+*.sh text eol=lf
+*.desktop text eol=lf
+*.rules text eol=lf
+*.plist text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+packaging/linux/Read?me.txt text eol=lf
+packaging/macos/Read?me.txt text eol=lf
+# Windows double-click scripts keep Windows line endings.
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+# Built-in programs and pictures are left exactly as they are.
+*.exe binary
+*.png binary

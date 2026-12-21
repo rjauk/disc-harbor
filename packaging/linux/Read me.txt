@@ -1,0 +1,40 @@
+Disc Harbor - MiniDisc music manager (Linux)
+============================================
+
+Installing
+----------
+1. Unpack the download:  tar -xzf disc-harbor-*-linux-x86_64.tar.gz
+2. In the new folder, run:  ./install.sh
+   It installs Disc Harbor for you alone (in ~/.local) and adds it to the
+   applications menu. It then offers to add a small USB permission rule so
+   Disc Harbor can talk to MiniDisc recorders; that part asks for your
+   password once.
+
+You can also run ./disc-harbor straight from the folder without installing.
+
+Long play (LP2 / LP4)
+---------------------
+LP2/LP4 needs the free atracdenc encoder, which isn't included on Linux.
+Install it (from your distribution, or build it from
+https://github.com/dcherednik/atracdenc) so that "atracdenc" is in
+/usr/bin, /usr/local/bin or ~/.local/bin; Disc Harbor finds it by itself.
+SP needs nothing extra.
+
+What works on Linux
+-------------------
+Everything except the Windows-only parts: recording another app's sound
+(record from a line-in or USB deck instead), the "Set up USB driver" button
+(the permission rule does that job) and writing to Hi-MD discs (viewing
+them works when the disc shows up as a drive).
+
+Your settings and the saved list of your music are kept in
+~/.config/DiscHarbor.
+
+Uninstalling
+------------
+Run ./uninstall.sh from the unpacked folder. Your music is never touched.
+
+Licences
+--------
+Disc Harbor is free software under the GNU General Public License, version
+2 or later. See the licences folder for the parts it includes.

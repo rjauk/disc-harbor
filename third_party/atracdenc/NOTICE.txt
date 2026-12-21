@@ -1,0 +1,13 @@
+atracdenc 0.2.3 - open-source ATRAC1 / ATRAC3 / ATRAC3plus encoder
+Author: Daniil Cherednik and contributors
+Source code: https://github.com/dcherednik/atracdenc  (release 0.2.3)
+Binary: atracdenc-win-x86_0.2.3.zip from the project's GitHub releases, unmodified.
+SHA-256 of atracdenc.exe: 546c0eabb1713ead5e2d24fa5f8a3f789f2c214664d13ec065c332c73e4aa319
+
+License: GNU Lesser General Public License v2.1 (see LICENSE); it includes
+libgha under the BSD 2-Clause License (see LICENSE-libgha).
+
+Disc Harbor carries this program unmodified inside its own program file and
+writes it out next to the app's data the first time LP2/LP4 is used. It runs
+as a separate program; Disc Harbor is not linked with it. You may replace it
+with your own build (Settings > Long play > encoder program).

@@ -1,0 +1,111 @@
+# Builds Disc Harbor for Windows, Linux and macOS on GitHub's computers.
+#
+# - Every push and pull request: the three builds run, so a change that
+#   breaks one system shows up straight away (the packages are kept for a
+#   few days under the run's "Artifacts").
+# - A version tag (e.g. "v0.2.0", matching Cargo.toml's version): the same,
+#   then a GitHub Release is drafted with the three downloads attached.
+#   Check it and press "Publish release" on the Releases page.
+#
+# See packaging/DISTRIBUTING.md.
+
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows (x64)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      # The GNU toolchain (as on the developer's computer): it gives the
+      # program its icon. The runner's MinGW supplies the linker tools.
+      - name: Rust (GNU toolchain)
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+          if (Test-Path .cargo\config.toml) { Remove-Item .cargo\config.toml }
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package
+        shell: pwsh
+        run: ./packaging/package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+          retention-days: 7
+
+  linux:
+    name: Linux (x86_64)
+    # The oldest supported Ubuntu, so the program runs on older systems too.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build tools and sound headers
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package
+        run: bash packaging/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.tar.gz
+          retention-days: 7
+
+  macos:
+    name: macOS (Apple silicon + Intel)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package
+        run: bash packaging/package-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.dmg
+          retention-days: 7
+
+  release:
+    name: Draft the GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the version in Cargo.toml
+        run: |
+          version="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml says version $version. Change one so they match."
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          path: downloads
+          merge-multiple: true
+      - name: Checksums
+        run: cd downloads && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          name: Disc Harbor ${{ github.ref_name }}
+          body_path: packaging/release-notes.md
+          files: downloads/*

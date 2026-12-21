@@ -1,0 +1,7 @@
+# Built program files and packages (made again by the build).
+/target/
+/dist/
+# Pictures taken while building and checking the app.
+/shots/
+# This computer's own build-tool location (holds the Windows user name).
+/.cargo/config.toml

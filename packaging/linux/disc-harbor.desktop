@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Disc Harbor
+GenericName=MiniDisc music manager
+Comment=Send music to a MiniDisc recorder, rip CDs and record records and tapes
+Exec=disc-harbor
+Icon=disc-harbor
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=MiniDisc;NetMD;Hi-MD;music;
+StartupWMClass=disc-harbor

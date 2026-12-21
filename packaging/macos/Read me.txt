@@ -1,0 +1,42 @@
+Disc Harbor - MiniDisc music manager (Mac)
+==========================================
+
+Installing
+----------
+1. Drag "Disc Harbor" onto the Applications folder in this window.
+2. The first time, open it with a right-click (or Control-click) on the
+   app in Applications, then choose Open, and Open again. macOS asks this
+   once because the app isn't from the App Store. (On newer macOS, if
+   there's no Open button: System Settings > Privacy & Security > "Open
+   Anyway".)
+3. When you first record a record or tape, macOS asks to let Disc Harbor
+   use the sound input: choose Allow.
+
+It runs on Apple-silicon and Intel Macs with macOS 11 or newer. MiniDisc
+recorders need no driver on a Mac.
+
+Long play (LP2 / LP4)
+---------------------
+LP2/LP4 needs the free atracdenc encoder, which isn't included on the Mac.
+Build it from https://github.com/dcherednik/atracdenc and put "atracdenc"
+in /usr/local/bin or /opt/homebrew/bin; Disc Harbor finds it by itself.
+SP needs nothing extra.
+
+What works on a Mac
+-------------------
+Everything except the Windows-only parts: recording another app's sound
+(record from a line-in or USB deck instead), the USB driver set-up (not
+needed on a Mac) and writing to Hi-MD discs (viewing them works when the
+disc shows up as a drive).
+
+Your settings and the saved list of your music are kept in
+~/Library/Application Support/DiscHarbor.
+
+Uninstalling
+------------
+Drag Disc Harbor from Applications to the Bin. Your music is never touched.
+
+Licences
+--------
+Disc Harbor is free software under the GNU General Public License, version
+2 or later.

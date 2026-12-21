@@ -1,0 +1,14 @@
+himd-js - a TypeScript library for Sony Hi-MD devices
+Author: asivery
+Source code: https://github.com/asivery/himd-js  (version 0.2.15)
+License: GNU General Public License v2.0 (see LICENSE)
+
+Disc Harbor's Hi-MD writing (src/himd_write.rs, src/himd_crypto.rs and
+src/himd_scsi.rs) is a Rust port of parts of himd-js: the track list
+edits, the audio block layout and encryption, the signing session with the
+recorder, and the recorder's disc commands. himd-js in turn credits
+M. Karcher and the linux-minidisc project's documentation of the Hi-MD
+format and commands.
+
+Because of this port, Disc Harbor is distributed under the GNU General
+Public License v2.0 (or later, where the other parts allow it).

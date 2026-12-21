@@ -1,0 +1,91 @@
+# Giving out Disc Harbor: Windows, Mac and Linux
+
+Disc Harbor is built for each system on that system. This computer can
+build the Windows version (double-click **Make package.cmd**). The Mac and
+Linux versions are built by **GitHub Actions**, GitHub's free build
+service, which builds all three every time you upload a change and, when
+you mark a new version, makes a download page with all three files.
+
+## One-time set-up
+
+1. Make a free account on github.com.
+2. Install **GitHub Desktop** (desktop.github.com) and sign in.
+3. In GitHub Desktop: **File › Add local repository**, choose the `app`
+   folder, and accept the offer to **create a repository** there. Then
+   press **Publish repository**. Choose *Private* if you'd rather nobody
+   else sees it (private projects get a few hundred free build minutes a
+   month; public ones are free without limit).
+
+   The `.gitignore` file keeps out what shouldn't be uploaded: the built
+   programs, the screenshots, and `.cargo/config.toml` (it holds this
+   computer's Windows user name).
+4. On github.com, open the project's **Actions** tab: a build named
+   *Build and release* starts with each upload. A green tick means all
+   three systems built; the packages are under the run's **Artifacts** for
+   a week, handy for trying a Mac or Linux build before releasing it.
+
+### Or: let the assistant do the uploading (no GitHub Desktop needed)
+
+This computer already has Git and the GitHub command-line tool (`gh`), so
+the assistant can create the project on GitHub, upload it, watch the three
+builds and fix what fails. It needs two things from you:
+
+1. **Sign in once.** Open a terminal (Start › "Terminal") and run
+   `gh auth login`. Choose *GitHub.com*, *HTTPS*, *Yes* (to use it with
+   Git) and *Login with a web browser*, then type the code it shows into
+   the page that opens. Your password stays with GitHub; the tool keeps a
+   sign-in token on this computer, and you can sign out any time with
+   `gh auth logout` (or revoke it on github.com › Settings › Applications).
+2. **Allow publishing** in this project's approvals in Craft Anything
+   ("publish": *allow*, or *ask me* to approve each upload).
+
+Then say whether the project should be **private** or **public**, and what
+to call it (e.g. `disc-harbor`).
+
+## Releasing a new version
+
+1. In `Cargo.toml`, change `version = "0.1.0"` to the new number, e.g.
+   `0.2.0`. Commit (*"Version 0.2.0"*) and **Push** in GitHub Desktop.
+2. In GitHub Desktop's **History**, right-click that commit › **Create
+   Tag...**, name it `v0.2.0` (a `v` and the same number), then **Push
+   origin** again.
+3. The build runs (about 15 minutes). It checks the tag and the version
+   agree, then drafts a release with the three downloads and a checksum
+   file. On github.com open **Releases**, check the draft, and press
+   **Publish release**. Its address is the one to give people.
+
+| Download | For |
+|---|---|
+| `DiscHarbor-0.2.0-windows-x64.zip` | Windows 10 and 11 |
+| `DiscHarbor-0.2.0-macos.dmg` | macOS 11 or newer, Apple silicon and Intel |
+| `disc-harbor-0.2.0-linux-x86_64.tar.gz` | 64-bit Linux (Ubuntu 22.04 or newer, and similar) |
+
+## Warnings people will see (and how to remove them later)
+
+- **Windows**: "Windows protected your PC" until the program is signed with
+  a code-signing certificate (bought from a certificate seller, roughly
+  £100-300 a year). Without one: *More info › Run anyway*.
+- **Mac**: "can't be opened because Apple cannot check it". Without an
+  Apple Developer account (US$99 a year) the app is only signed "ad hoc":
+  people right-click › *Open* the first time. With an account, set
+  `MACOS_SIGN_IDENTITY` and notarise the .dmg (`xcrun notarytool`).
+- **Linux**: no warning; `install.sh` asks for the password once to let
+  the app use MiniDisc recorders over USB.
+
+## Building by hand
+
+- Windows: double-click `Make package.cmd` (or run `packaging\package.ps1`).
+- Linux: `bash packaging/package-linux.sh` (needs Rust, `build-essential`,
+  `pkg-config` and `libasound2-dev`).
+- Mac: `bash packaging/package-macos.sh` (needs Rust and Xcode's command
+  line tools).
+
+Everything ends up in the `dist` folder.
+
+## What differs between systems
+
+LP2/LP4's encoder is built in on Windows only; on a Mac or Linux the
+person installs atracdenc themselves (the Read me says how). Recording
+another app's sound, the USB driver set-up, installing from inside the
+app, and writing to Hi-MD discs are Windows-only. Everything else is the
+same everywhere.

@@ -1,0 +1,71 @@
+[package]
+name = "disc-harbor"
+version = "0.1.0"
+license = "GPL-2.0-or-later"
+edition = "2021"
+description = "A modern music manager for MiniDisc (Net MD) recorders"
+
+[[bin]]
+name = "disc-harbor"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+minidisc = "0.1.3"
+cross_usb = "0.4"
+futures-lite = "2"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "wav", "pcm", "vorbis", "ogg", "aac", "isomp4", "alac", "adpcm"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+nusb = "0.1.14"
+des = "0.8"
+getrandom = "0.2"
+cpal = "0.15"
+flacenc = "0.4"
+sha1 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+lofty = "0.26"
+rusty-chromaprint = "0.3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Web lookups use Windows' own secure connections (no extra C code to build).
+ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
+native-tls = "0.2"
+# Recording one app's sound, or everything the computer plays (Windows loopback).
+wasapi = "0.28"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_UI_Shell",
+    "Win32_System_Threading",
+    "Win32_System_Registry",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_Security",
+] }
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+ureq = { version = "2", features = ["json"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { version = "0.30.13", default-features = false }
+
+# A copy of the minidisc library (MIT/Apache) with two fixes: a recorder that
+# answers "still busy" too many times no longer crashes the worker, and a
+# recorder that never answers is given up on after five minutes.
+[patch.crates-io]
+minidisc = { path = "vendor/minidisc" }
+
+[profile.release]
+opt-level = 3
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

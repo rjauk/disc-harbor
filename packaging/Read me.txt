@@ -1,0 +1,47 @@
+Disc Harbor - MiniDisc music manager
+====================================
+
+Installing
+----------
+1. Copy "Disc Harbor.exe" to the other computer (a USB stick, a shared
+   folder or e-mail all work) and double-click it.
+2. Windows may say "Windows protected your PC", because the program isn't
+   signed by a known publisher. Click "More info", then "Run anyway".
+3. Disc Harbor opens. Click "Install on this computer" at the top right,
+   then "Install". It is copied into your own programs folder and added to
+   the Start menu (and, if you tick the box, the desktop). No administrator
+   password is needed. The downloaded copy can then be deleted.
+
+You can also just run "Disc Harbor.exe" without installing it.
+
+Long play (LP2 / LP4)
+---------------------
+The LP2/LP4 encoder inside Disc Harbor needs Microsoft's free "Visual C++
+Redistributable" (x86). Most computers already have it. If not, Disc
+Harbor says so and has a link to Microsoft's download:
+https://aka.ms/vs/17/release/vc_redist.x86.exe
+
+Connecting a recorder
+---------------------
+The first time a Net MD recorder is plugged in, Disc Harbor offers a
+"Set up USB driver" button. It attaches the "WinUSB" driver that comes with
+Windows (choose Yes when Windows asks). This is needed once per computer.
+
+Your music and settings
+-----------------------
+Settings and the saved list of your music are kept per computer, in
+%APPDATA%\DiscHarbor. After installing, go to My Music > Add and add your
+music folders, or copy that folder over from the old computer first to
+bring the settings and saved list along.
+
+Uninstalling
+------------
+Windows Settings > Apps > Installed apps > Disc Harbor > Uninstall (or
+Disc Harbor's Settings > This computer > Uninstall). Your music is never
+touched. You're asked whether to keep the settings and saved list.
+
+Licences
+--------
+Disc Harbor is free software under the GNU General Public License, version
+2 or later. It carries atracdenc (LGPL 2.1) for LP2/LP4; see the Licences
+folder.

@@ -1,0 +1,4822 @@
+//! The main window.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
+
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText,
+    Sense, Stroke, StrokeKind, Vec2,
+};
+
+use crate::audio::{fmt_time, AtracKind};
+use crate::device::{self, Cmd, DiscGroup, DiscInfo, Ev, PlayState, RecMode, SendJob};
+use crate::library::{self, LibTrack, ScanMsg, Settings};
+
+mod cleanupui;
+mod coverui;
+mod recui;
+mod ripui;
+mod vumeter;
+use vumeter::VuMeter;
+mod tagedit;
+use tagedit::{menu_tracks, tag_menu};
+mod delete;
+mod binui;
+mod installui;
+mod albumname;
+
+// Palette (original design).
+const BG: Color32 = Color32::from_rgb(0x10, 0x13, 0x17);
+const PANEL: Color32 = Color32::from_rgb(0x17, 0x1b, 0x21);
+const PANEL2: Color32 = Color32::from_rgb(0x1e, 0x23, 0x2b);
+const ROW_ALT: Color32 = Color32::from_rgb(0x1b, 0x20, 0x27);
+const LINE: Color32 = Color32::from_rgb(0x2a, 0x31, 0x3b);
+const ACCENT: Color32 = Color32::from_rgb(0x39, 0xb5, 0xe0);
+const ACCENT_DIM: Color32 = Color32::from_rgb(0x1d, 0x4f, 0x66);
+const AMBER: Color32 = Color32::from_rgb(0xf0, 0xa6, 0x40);
+const TEXT: Color32 = Color32::from_rgb(0xd8, 0xde, 0xe6);
+const DIM: Color32 = Color32::from_rgb(0x8a, 0x94, 0xa3);
+const RED: Color32 = Color32::from_rgb(0xe0, 0x5a, 0x5a);
+const GREEN: Color32 = Color32::from_rgb(0x5a, 0xc4, 0x7a);
+
+#[derive(Clone, PartialEq)]
+enum Conn {
+    Disconnected,
+    Searching,
+    Connected { name: String, demo: bool, can_save: bool },
+}
+
+#[derive(Clone, PartialEq)]
+enum JobState {
+    Waiting,
+    Stage(String, f32),
+    /// Cancel was pressed while the track was being written.
+    Cancelling(f32),
+    Done,
+    Failed(String),
+    Cancelled,
+}
+
+impl JobState {
+    /// Still waiting or being written.
+    fn active(&self) -> bool {
+        matches!(self, JobState::Waiting | JobState::Stage(..) | JobState::Cancelling(_))
+    }
+
+    /// How far along this track is, 0..1.
+    fn fraction(&self) -> f32 {
+        match self {
+            JobState::Waiting => 0.0,
+            JobState::Stage(_, f) | JobState::Cancelling(f) => *f,
+            _ => 1.0,
+        }
+    }
+}
+
+/// Room kept per Net MD track (SP seconds): tracks take a little more
+/// than their length on the disc.
+const TRACK_SLACK_SECS: f64 = 2.0;
+/// Room kept back on a Hi-MD disc (bytes).
+const HIMD_SLACK_BYTES: f64 = 512.0 * 1024.0;
+
+/// Bytes a track takes on a Hi-MD disc: its audio plus the 64-byte header
+/// of every 16 KB block, rounded up to whole blocks.
+fn himd_track_bytes(secs: f64, mode: crate::himd_write::HimdMode) -> f64 {
+    let audio = secs * mode.bytes_per_sec();
+    ((audio / 16320.0).ceil() + 1.0) * 16384.0
+}
+
+/// Hi-MD batch stages: waiting its turn, and written but not yet signed.
+const HIMD_QUEUED: &str = "Waiting to write";
+const HIMD_WRITTEN: &str = "Written";
+
+/// A search for a track whose file moved (see `App::find_moved`).
+struct Finding {
+    old: PathBuf,
+    title: String,
+    /// Play it when found, following this list for next / previous.
+    list: Vec<usize>,
+    /// (old path, the track as it is now) for it and any album-mates that moved with it.
+    rx: Receiver<Vec<(PathBuf, LibTrack)>>,
+}
+
+struct QueueItem {
+    job: SendJob,
+    state: JobState,
+    /// The tab (recorder) it is being recorded to.
+    dev: u64,
+    /// The format shown in the list when it isn't a Net MD mode (Hi-MD: "PCM", "LP2"...).
+    label: Option<&'static str>,
+}
+
+/// What a tab on the right shows.
+#[derive(Clone, PartialEq)]
+enum DevKind {
+    /// "Find recorders": what's plugged in, drivers, the demo.
+    Scout,
+    /// A Net MD recorder, by its USB identity.
+    NetMd(String),
+    /// The pretend recorder.
+    Demo,
+    /// A recorder in Hi-MD mode, showing up as this drive.
+    HiMd(PathBuf),
+}
+
+/// One recorder (one tab on the right) and everything going on with it.
+/// The tab on screen is `App::dev`; the others wait in `App::others`.
+struct Dev {
+    id: u64,
+    kind: DevKind,
+    label: String,
+    /// Its background worker (none for a Hi-MD drive).
+    cmd: Option<Sender<Cmd>>,
+    ev: Option<Receiver<Ev>>,
+    conn: Conn,
+    conn_msg: String,
+    disc: Option<DiscInfo>,
+    disc_sel: BTreeSet<u16>,
+    disc_anchor: Option<u16>,
+    play: (PlayState, u16, String),
+    busy: Option<String>,
+    save_progress: Option<f32>,
+    /// A plugged-in recorder that still needs its USB driver: (name, instance id, known model).
+    driver_needed: Option<(String, String, bool)>,
+    driver_installing: bool,
+    /// A Hi-MD disc showing up as a drive (recorder in Hi-MD mode).
+    himd: Option<crate::himd::HimdDisc>,
+    /// Progress from a batch being written to the Hi-MD disc.
+    himd_ev: Option<Receiver<Ev>>,
+    /// A batch is being written to the Hi-MD disc.
+    himd_busy: bool,
+    /// Where in the queue the current run of transfers starts.
+    batch_start: usize,
+    /// When the current run of transfers started (for the time-left estimate).
+    batch_t0: Option<std::time::Instant>,
+    /// A title for an untitled disc, from the music last sent to it.
+    title_hint: Option<String>,
+    /// A disc title to set as soon as recording has finished.
+    title_after: Option<String>,
+}
+
+impl Dev {
+    fn new(id: u64, kind: DevKind, label: String, chan: Option<(Sender<Cmd>, Receiver<Ev>)>) -> Self {
+        let (cmd, ev) = match chan {
+            Some((c, e)) => (Some(c), Some(e)),
+            None => (None, None),
+        };
+        Self {
+            id,
+            kind,
+            label,
+            cmd,
+            ev,
+            conn: Conn::Disconnected,
+            conn_msg: String::new(),
+            disc: None,
+            disc_sel: BTreeSet::new(),
+            disc_anchor: None,
+            play: (PlayState::Unknown, 0, "0:00".into()),
+            busy: None,
+            save_progress: None,
+            driver_needed: None,
+            driver_installing: false,
+            himd: None,
+            himd_ev: None,
+            himd_busy: false,
+            batch_start: 0,
+            batch_t0: None,
+            title_hint: None,
+            title_after: None,
+        }
+    }
+
+    /// A tab for a recorder (not the "Find recorders" one).
+    fn is_recorder(&self) -> bool {
+        self.kind != DevKind::Scout
+    }
+}
+
+enum Confirm {
+    Delete(Vec<u16>),
+    EraseDisc,
+}
+
+pub struct ScreenshotPlan {
+    pub path: PathBuf,
+    frame: u32,
+    requested: bool,
+    done: Arc<AtomicBool>,
+}
+
+impl ScreenshotPlan {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, frame: 0, requested: false, done: Arc::new(AtomicBool::new(false)) }
+    }
+}
+
+pub struct App {
+    /// The tab on screen.
+    dev: Dev,
+    /// The other tabs (every recorder keeps working in the background).
+    others: Vec<Dev>,
+    next_dev: u64,
+    /// The recorders on USB, as last reported: (identity, name).
+    recorders: Vec<(String, String)>,
+    /// The Hi-MD drives plugged in, as last reported.
+    himd_drives: Vec<PathBuf>,
+    settings: Settings,
+
+    library: Vec<LibTrack>,
+    lib_sel: BTreeSet<usize>,
+    lib_anchor: Option<usize>,
+    lib_filter: String,
+    lib_sort: u8,
+    scan_rx: Option<Receiver<ScanMsg>>,
+    scanning: bool,
+    /// Tracks from a background check, swapped in when it finishes.
+    scan_buf: Vec<LibTrack>,
+    /// The check shows tracks as they are found (nothing was cached).
+    scan_live: bool,
+    /// Bumped whenever the library list changes (to regroup the Artists view).
+    lib_version: u64,
+    groups_cache: Option<((u64, usize, bool, library::ArtistOptions), Vec<library::ArtistGroup>)>,
+    /// Tracks in albums that span more than one CD (their number shows the CD too).
+    multi_disc: std::collections::HashSet<usize>,
+    /// Artists opened in the Artists view (lower-case names).
+    expanded: std::collections::HashSet<String>,
+    /// Albums closed in the Artists view: (artist, album), lower-case.
+    collapsed_albums: std::collections::HashSet<(String, String)>,
+    showing_samples: bool,
+
+    mode: RecMode,
+    queue: Vec<QueueItem>,
+    next_id: u64,
+    /// The log at the bottom (connections, errors and other app-wide news).
+    log: Vec<LogEntry>,
+
+    rename_disc: Option<String>,
+    rename_track: Option<(u16, String)>,
+    group_name: Option<(Vec<u16>, String)>,
+    confirm: Option<Confirm>,
+    show_help: bool,
+    show_settings: bool,
+    install: installui::InstallUi,
+    namer: albumname::AlbumNamer,
+    focus_dialog: bool,
+    dragging: bool,
+    show_usb: bool,
+    usb_list: Vec<crate::usbdriver::UsbEntry>,
+
+    himd_rx: Option<Receiver<crate::himd::HimdScan>>,
+    /// A Hi-MD drive whose track list couldn't be read: (drive, why).
+    himd_problem: Option<(PathBuf, String)>,
+    himd_mode: crate::himd_write::HimdMode,
+    /// Show the "how to make an SP disc" guide.
+    show_sp_help: bool,
+    /// Transfers the person cancelled (shared with the workers).
+    cancels: device::Cancels,
+    /// Listening to library tracks on this computer.
+    player: crate::player::Player,
+    /// The level meters beside the player: what each shows (left, right),
+    /// and when they were last drawn.
+    vu: VuMeter,
+    /// "Edit tags" (from My Music's right-click menu).
+    tags: tagedit::TagEditor,
+    /// "Delete" (from My Music's right-click menu).
+    delete: delete::DeleteWin,
+    /// The library tracks shown, top to bottom (for next / previous).
+    lib_visible: Vec<usize>,
+    /// The order the playing track was started from.
+    preview_list: Vec<usize>,
+    /// "Not now" was pressed on the rescan suggestion.
+    scan_nudge_dismissed: bool,
+    /// Looking for a track's file that has moved, to play it once found.
+    finding: Option<Finding>,
+    /// My Music's tab: 0 browse and play, 1 add music (folders, files, CDs).
+    lib_tab: u8,
+    /// The Add tab's part: 0 from this computer, 1 rip a CD.
+    add_tab: u8,
+    /// Album covers for the Cover Art view.
+    covers: crate::covers::Covers,
+    /// The album in front in the Cover Art view (its group key).
+    cover_key: Option<String>,
+    /// Where the cover flow is drawn (moves smoothly towards the chosen album).
+    cover_pos: f32,
+    /// Mouse-wheel movement not yet turned into a step.
+    cover_wheel: f32,
+    /// Check the folders again once the check under way finishes (files
+    /// changed while it was running).
+    rescan_after: bool,
+    /// The CD ripper (on the "Add" tab) and any rip in progress.
+    rip: ripui::RipWin,
+    rec: recui::RecWin,
+    clean: cleanupui::CleanWin,
+
+    ctx: egui::Context,
+    shot: Option<ScreenshotPlan>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<ScreenshotPlan>) -> Self {
+        setup_style(&cc.egui_ctx);
+        let cancels = device::Cancels::default();
+        // The "Find recorders" tab's worker watches USB for recorders (not
+        // in screenshot runs, which must not touch real recorders).
+        let scout_chan = shot.is_none().then(|| device::spawn(cc.egui_ctx.clone(), cancels.clone(), device::Role::Scout));
+        let settings = Settings::load();
+        let mut app = Self {
+            dev: Dev::new(0, DevKind::Scout, "Find recorders".into(), scout_chan),
+            others: Vec::new(),
+            next_dev: 1,
+            recorders: Vec::new(),
+            himd_drives: Vec::new(),
+            settings,
+            library: Vec::new(),
+            lib_sel: BTreeSet::new(),
+            lib_anchor: None,
+            lib_filter: String::new(),
+            lib_sort: 0,
+            scan_rx: None,
+            scanning: false,
+            scan_buf: Vec::new(),
+            scan_live: false,
+            finding: None,
+            lib_tab: 0,
+            add_tab: 0,
+            covers: crate::covers::Covers::new(cc.egui_ctx.clone()),
+            cover_key: None,
+            cover_pos: 0.0,
+            cover_wheel: 0.0,
+            rescan_after: false,
+            lib_version: 0,
+            groups_cache: None,
+            multi_disc: Default::default(),
+            expanded: Default::default(),
+            collapsed_albums: Default::default(),
+            showing_samples: false,
+            mode: RecMode::Sp,
+            queue: Vec::new(),
+            next_id: 1,
+            log: Vec::new(),
+            rename_disc: None,
+            rename_track: None,
+            group_name: None,
+            confirm: None,
+            show_help: false,
+            install: Default::default(),
+            namer: Default::default(),
+            show_settings: false,
+            focus_dialog: false,
+            dragging: false,
+            show_usb: false,
+            usb_list: Vec::new(),
+            himd_rx: None,
+            himd_problem: None,
+            himd_mode: crate::himd_write::HimdMode::Pcm,
+            show_sp_help: false,
+            cancels,
+            player: crate::player::Player::new(),
+            vu: VuMeter::default(),
+            tags: tagedit::TagEditor::default(),
+            delete: delete::DeleteWin::default(),
+            lib_visible: Vec::new(),
+            preview_list: Vec::new(),
+            scan_nudge_dismissed: false,
+            rip: ripui::RipWin::new(),
+            rec: recui::RecWin::new(),
+            clean: cleanupui::CleanWin::new(),
+            ctx: cc.egui_ctx.clone(),
+            shot,
+        };
+        if let Some(v) = std::env::var_os("DISC_HARBOR_PREVIEW_TAGS").filter(|_| app.shot.is_some()) {
+            // The tag editor on badly-titled tracks ("tidy": tidied).
+            app.preview_tags(v == "tidy");
+        }
+        if std::env::var_os("DISC_HARBOR_PREVIEW_INSTALL").is_some() && app.shot.is_some() {
+            // The offer to install, and its window, as on another computer.
+            app.install.preview = true;
+            app.install.open = true;
+        }
+        if std::env::var_os("DISC_HARBOR_PREVIEW_DELETE").is_some() && app.shot.is_some() {
+            app.preview_delete();
+        }
+        if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_VU").is_some() {
+            // The player's level meters lit, as if music were playing.
+            app.vu = VuMeter::preview();
+        }
+        if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_RECORD").is_some() {
+            // Preview of recording a record: a pretend recording, cut into tracks.
+            app.lib_tab = 1;
+            app.add_tab = 2;
+            app.preview_recording();
+        }
+        if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_ADD").is_some() {
+            // Preview of the "Add" tab's "Files and Folders".
+            app.lib_tab = 1;
+            app.add_tab = 0;
+        }
+        if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_RIP").is_some() {
+            // Preview of the "Add" tab, ripping a pretend disc.
+            app.lib_tab = 1;
+            app.add_tab = 1;
+            app.open_ripper();
+        }
+        if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_CLEANUP").is_some() {
+            // Preview of the "Clean up library" window with made-up suggestions.
+            app.clean.open = true;
+            app.clean.preview();
+            if std::env::var_os("DISC_HARBOR_PREVIEW_BIN").is_some() {
+                app.preview_bin();
+            }
+        }
+        if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_USB").is_some() {
+            app.usb_list = crate::usbdriver::list_usb();
+            app.show_usb = true;
+        }
+        if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_DRIVER").is_some() {
+            // Preview of the "needs a USB driver" screen (for checking the layout).
+            app.library = library::sample_tracks();
+            app.showing_samples = true;
+            app.dev.driver_needed = Some(("Sony MZ-N710/NF810".into(), "USB\\VID_054C&PID_00C8\\PREVIEW".into(), true));
+            app.dev.conn_msg = "Your Sony MZ-N710/NF810 is plugged in, but Windows hasn't given it a USB driver yet (it shows as \"Unknown device\"). Press \"Set up USB driver\" below - it's a one-time step and uses the driver that comes with Windows.".into();
+        } else if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_HIMD").is_some() {
+            // Preview of a Hi-MD disc (for checking the layout).
+            app.library = library::sample_tracks();
+            app.showing_samples = true;
+            app.expanded.insert("mira okafor".into());
+            let mut disc = crate::himd::sample_disc();
+            if std::env::var_os("DISC_HARBOR_PREVIEW_UNTITLED").is_some() {
+                disc.title.clear();
+            }
+            let id = app.add_himd(disc);
+            app.select_dev(id);
+            app.lib_sel.extend([3, 4]);
+            app.show_sp_help = std::env::var_os("DISC_HARBOR_PREVIEW_SPHELP").is_some();
+        } else if app.shot.is_some() {
+            // The picture shows the app in use: demo recorder and sample music.
+            app.library = library::sample_tracks();
+            app.showing_samples = true;
+            app.lib_sel.extend([3, 4]);
+            app.expanded.insert("mira okafor".into());
+            if std::env::var_os("DISC_HARBOR_PREVIEW_TABS").is_some() {
+                // Preview of several recorders in tabs (two pretend ones, one Hi-MD drive).
+                let a = app.open_demo();
+                if let Some(d) = app.all_devs_mut().find(|d| d.id == a) {
+                    d.label = "Sony MZ-RH910".into();
+                }
+                app.open_demo();
+                app.add_himd(crate::himd::sample_disc());
+                app.select_dev(if std::env::var_os("DISC_HARBOR_PREVIEW_SCOUT").is_some() { 0 } else { a });
+            } else {
+                app.open_demo();
+            }
+            // "Name from album", filled in, once the demo disc is read.
+            app.namer.preview_pending = std::env::var_os("DISC_HARBOR_PREVIEW_NAMER").is_some();
+            app.dev.disc_sel.insert(1);
+            if std::env::var_os("DISC_HARBOR_PREVIEW_COVERS").is_some() {
+                // Preview of the Cover Art view (not saved).
+                app.settings.library_view = 3;
+                app.cover_key = Some("album:low tide|".into());
+            }
+            if std::env::var_os("DISC_HARBOR_PREVIEW_ALBUMS").is_some() {
+                // Preview of the Albums view, with a mixed-artist album open (not saved).
+                app.settings.library_view = 2;
+                let n = app.library.len();
+                for (k, (title, artist)) in [("Night Bus Home", "Lantern Club"), ("Salt Air", "Mira Okafor"), ("Last Orders", "The Night Ferries")].into_iter().enumerate() {
+                    let mut t = app.library[k].clone();
+                    t.title = title.into();
+                    t.artist = artist.into();
+                    t.album = "Coastal Radio Vol. 1".into();
+                    t.track_no = k as u32 + 1;
+                    app.library.push(t);
+                }
+                app.lib_sel = [n + 1].into();
+                app.expanded.insert("album:coastal radio vol. 1|".into());
+                app.expanded.insert("album:static bloom|".into());
+            }
+            if std::env::var_os("DISC_HARBOR_PREVIEW_COMPILATIONS").is_some() {
+                // Preview of the Artists view with a compilation open, and
+                // artists' compilation songs listed (not saved).
+                app.settings.library_view = 0;
+                app.settings.compilation_songs = true;
+                for (k, (title, artist)) in [("Night Bus Home", "Lantern Club"), ("Salt Air", "Mira Okafor"), ("Last Orders", "The Night Ferries"), ("Neon Tide", "Harbour Lights Collective")].into_iter().enumerate() {
+                    let mut t = app.library[k].clone();
+                    t.title = title.into();
+                    t.artist = artist.into();
+                    t.album = "Coastal Radio Vol. 1".into();
+                    t.track_no = k as u32 + 1;
+                    app.library.push(t);
+                }
+                app.expanded.insert(library::COMPILATIONS_KEY.into());
+                app.collapsed_albums.insert((library::COMPILATIONS_KEY.into(), "coastal radio vol. 1".into()));
+                app.expanded.insert("mira okafor".into());
+            }
+            if std::env::var_os("DISC_HARBOR_PREVIEW_RESCAN").is_some() {
+                // Preview of the "check for new music" suggestion (nothing is saved).
+                app.showing_samples = false;
+                if app.settings.folders.is_empty() {
+                    app.settings.folders.push(PathBuf::from("Music"));
+                }
+                app.settings.last_scan = library::now_secs() - 12 * 86400;
+            }
+            if std::env::var_os("DISC_HARBOR_PREVIEW_RECORDING").is_some() {
+                // Preview of a batch being recorded (for checking the layout).
+                let states = [
+                    JobState::Done,
+                    JobState::Stage("Recording".into(), 0.61),
+                    JobState::Waiting,
+                    JobState::Cancelled,
+                    JobState::Waiting,
+                ];
+                for (k, st) in states.into_iter().enumerate() {
+                    let Some(t) = app.library.get(k + 2).cloned() else { continue };
+                    let job = SendJob { id: 9000 + k as u64, path: None, title: t.title.clone(), secs: t.secs, mode: RecMode::Lp2, atrac: None, encoder: String::new() };
+                    app.queue.push(QueueItem { job, state: st, dev: app.dev.id, label: None });
+                }
+                app.dev.busy = Some("Recording 5 track(s)".into());
+                app.log_as("Disc Harbor", false, "Added 12 track(s) to My Music".into());
+                app.log_as("Sony MZ-N710/NF810", false, "Connected to Sony MZ-N710/NF810".into());
+                app.log_as("Sony MZ-N710/NF810", true, "Couldn't read the disc: the device rejected the message".into());
+                app.log_as("Demo recorder", true, "Couldn't record \"Small Hours\": the disc is full".into());
+                app.dev.batch_t0 = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(400));
+                if std::env::var_os("DISC_HARBOR_PREVIEW_LP2").is_some() {
+                    app.mode = RecMode::Lp2;
+                }
+                // Select more than fits, to show the "only the first n fit" hint.
+                app.lib_sel = (0..app.library.len()).collect();
+            }
+        } else {
+            // Show the library saved last time straight away. The folders are
+            // only checked again when there is nothing saved yet or the person
+            // asked for a check on every start; otherwise a reminder appears
+            // once the last check is old.
+            app.library = library::load_cache();
+            if app.settings.last_scan == 0 {
+                app.settings.last_scan = library::cache_saved_at().unwrap_or(0);
+            }
+            if app.library.is_empty() || app.settings.scan_on_start {
+                app.rescan(&cc.egui_ctx);
+            }
+            app.cmd(Cmd::Connect);
+            app.himd_rx = Some(crate::himd::watch(cc.egui_ctx.clone()));
+        }
+        app
+    }
+
+    /// Tell the recorder on screen to do something.
+    fn cmd(&self, c: Cmd) {
+        if let Some(tx) = &self.dev.cmd {
+            let _ = tx.send(c);
+        }
+    }
+
+    /// A USB driver is being set up.
+    fn installing_driver(&self) -> bool {
+        std::iter::once(&self.dev).chain(self.others.iter()).any(|d| d.driver_installing)
+    }
+
+    /// Tell the "Find recorders" worker to do something, whichever tab is on screen.
+    fn scout_cmd(&self, c: Cmd) {
+        let scout = std::iter::once(&self.dev).chain(self.others.iter()).find(|d| d.kind == DevKind::Scout);
+        if let Some(tx) = scout.and_then(|d| d.cmd.as_ref()) {
+            let _ = tx.send(c);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Tabs: one per recorder, plus "Find recorders".
+
+    fn all_devs(&self) -> impl Iterator<Item = &Dev> {
+        std::iter::once(&self.dev).chain(self.others.iter())
+    }
+
+    fn all_devs_mut(&mut self) -> impl Iterator<Item = &mut Dev> {
+        std::iter::once(&mut self.dev).chain(self.others.iter_mut())
+    }
+
+    fn dev_label(&self, id: u64) -> String {
+        self.all_devs().find(|d| d.id == id).map(|d| d.label.clone()).unwrap_or_else(|| "(unplugged)".into())
+    }
+
+    /// How many recorder tabs there are (not counting "Find recorders").
+    fn recorder_count(&self) -> usize {
+        self.all_devs().filter(|d| d.is_recorder()).count()
+    }
+
+    /// Put a tab on screen.
+    fn select_dev(&mut self, id: u64) {
+        if self.dev.id == id {
+            return;
+        }
+        let Some(i) = self.others.iter().position(|d| d.id == id) else { return };
+        std::mem::swap(&mut self.dev, &mut self.others[i]);
+        // Dialogs belong to the tab they were opened on.
+        self.rename_disc = None;
+        self.rename_track = None;
+        self.group_name = None;
+        self.confirm = None;
+        self.dragging = false;
+    }
+
+    fn add_dev(&mut self, kind: DevKind, label: String) -> u64 {
+        let id = self.next_dev;
+        self.next_dev += 1;
+        let chan = match &kind {
+            DevKind::NetMd(key) => Some(device::spawn(self.ctx.clone(), self.cancels.clone(), device::Role::Recorder(key.clone()))),
+            DevKind::Demo => Some(device::spawn(self.ctx.clone(), self.cancels.clone(), device::Role::Demo)),
+            _ => None,
+        };
+        self.others.push(Dev::new(id, kind, label, chan));
+        id
+    }
+
+    /// Open a tab with the pretend recorder.
+    fn open_demo(&mut self) -> u64 {
+        let id = self.add_dev(DevKind::Demo, "Demo recorder".into());
+        if let Some(tx) = self.others.iter().find(|d| d.id == id).and_then(|d| d.cmd.as_ref()) {
+            let _ = tx.send(Cmd::ConnectDemo);
+        }
+        self.select_dev(id);
+        id
+    }
+
+    fn add_himd(&mut self, disc: crate::himd::HimdDisc) -> u64 {
+        let label = match &disc.device {
+            Some(d) => format!("{d} (Hi-MD, {})", disc.drive_name()),
+            None => format!("Hi-MD drive {}", disc.drive_name()),
+        };
+        let id = self.add_dev(DevKind::HiMd(disc.root.clone()), label);
+        if let Some(d) = self.others.iter_mut().find(|d| d.id == id) {
+            d.himd = Some(disc);
+        }
+        id
+    }
+
+    /// Close a tab (its worker stops when its channel is dropped).
+    fn remove_dev(&mut self, id: u64) {
+        if id == 0 {
+            return;
+        }
+        if self.dev.id == id {
+            // Show another recorder, or else "Find recorders".
+            let next = self.others.iter().find(|d| d.is_recorder()).or_else(|| self.others.first()).map(|d| d.id);
+            if let Some(n) = next {
+                self.select_dev(n);
+            }
+        }
+        self.others.retain(|d| d.id != id);
+    }
+
+    /// Something is still going on with this tab's recorder.
+    fn dev_active(&self, d: &Dev) -> bool {
+        d.himd_busy || d.busy.is_some() || self.queue.iter().any(|q| q.dev == d.id && q.state.active())
+    }
+
+    /// Open tabs for recorders that were plugged in and close tabs of ones
+    /// that were unplugged (once nothing is going on with them).
+    fn sync_tabs(&mut self) {
+        if self.shot.is_some() {
+            return;
+        }
+        let first_tab = self.recorder_count() == 0;
+        let mut opened = None;
+        for (key, name) in self.recorders.clone() {
+            if !self.all_devs().any(|d| d.kind == DevKind::NetMd(key.clone())) {
+                // Two of the same model get a number to tell them apart.
+                let same = self.all_devs().filter(|d| d.label == name || d.label.starts_with(&format!("{name} #"))).count();
+                let label = if same == 0 { name.clone() } else { format!("{name} #{}", same + 1) };
+                let id = self.add_dev(DevKind::NetMd(key.clone()), label);
+                if let Some(tx) = self.others.iter().find(|d| d.id == id).and_then(|d| d.cmd.as_ref()) {
+                    let _ = tx.send(Cmd::Connect);
+                }
+                self.info(format!("Recorder plugged in: {name}"));
+                opened = opened.or(Some(id));
+            }
+        }
+        let gone: Vec<u64> = self
+            .all_devs()
+            .filter(|d| match &d.kind {
+                DevKind::NetMd(k) => !self.recorders.iter().any(|(r, _)| r == k) && !matches!(d.conn, Conn::Connected { .. }),
+                DevKind::HiMd(root) => !self.himd_drives.contains(root),
+                _ => false,
+            })
+            .filter(|d| !self.dev_active(d))
+            .map(|d| d.id)
+            .collect();
+        for id in gone {
+            let label = self.dev_label(id);
+            self.remove_dev(id);
+            self.info(format!("{label} was unplugged"));
+        }
+        // The first recorder plugged in goes on screen by itself.
+        if let Some(id) = opened {
+            if first_tab || self.dev.kind == DevKind::Scout {
+                self.select_dev(id);
+            }
+        }
+    }
+
+    /// The Hi-MD drives plugged in now: update their tabs, open new ones.
+    fn sync_himd(&mut self, list: crate::himd::HimdScan) {
+        self.himd_problem = None;
+        self.himd_drives.clear();
+        let first_tab = self.recorder_count() == 0;
+        let mut opened = None;
+        for item in list {
+            match item {
+                Ok(disc) => {
+                    self.himd_drives.push(disc.root.clone());
+                    let root = disc.root.clone();
+                    let existing = self.all_devs_mut().find(|d| d.kind == DevKind::HiMd(root.clone()));
+                    match existing {
+                        Some(d) => {
+                            if !d.himd_busy {
+                                d.himd = Some(disc);
+                            }
+                        }
+                        None => {
+                            self.info(format!("Hi-MD disc found in drive {} ({} tracks)", disc.drive_name(), disc.tracks.len()));
+                            opened = Some(self.add_himd(disc));
+                        }
+                    }
+                }
+                Err((root, why)) => {
+                    if !why.is_empty() {
+                        self.himd_problem = Some((root, why));
+                    }
+                }
+            }
+        }
+        if let Some(id) = opened {
+            if first_tab || self.dev.kind == DevKind::Scout {
+                self.select_dev(id);
+            }
+        }
+    }
+
+    fn info(&mut self, s: impl Into<String>) {
+        self.log_as("Disc Harbor", false, s.into());
+    }
+    fn error(&mut self, s: impl Into<String>) {
+        self.log_as("Disc Harbor", true, s.into());
+    }
+
+    /// Add a line to the log at the bottom, stamped with the time.
+    fn log_as(&mut self, source: &str, err: bool, text: String) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.log.push(LogEntry { at: chrono::Local::now(), err, source: source.to_string(), text });
+        if self.log.len() > 500 {
+            self.log.drain(..100);
+        }
+    }
+
+    /// Check the music folders for new, changed or removed files. The list on
+    /// screen stays as it is (from the cache) until the check finishes;
+    /// unchanged files are not opened again.
+    fn rescan(&mut self, ctx: &egui::Context) {
+        if self.settings.folders.is_empty() && self.settings.files.is_empty() {
+            return;
+        }
+        if self.scanning {
+            return;
+        }
+        let cached = if self.showing_samples || self.library.is_empty() { library::load_cache() } else { self.library.clone() };
+        if self.showing_samples {
+            self.library.clear();
+            self.lib_sel.clear();
+            self.showing_samples = false;
+        }
+        self.lib_version += 1;
+        // With nothing on screen yet, show tracks as they are found.
+        self.scan_live = self.library.is_empty();
+        self.scan_buf.clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.scanning = true;
+        self.scan_rx = Some(rx);
+        let mut sources = self.settings.folders.clone();
+        sources.extend(self.settings.files.iter().cloned());
+        library::scan(sources, cached, tx, ctx.clone());
+    }
+
+    /// Check the folders now, or as soon as the check under way finishes
+    /// (it may have passed files that have changed since).
+    fn rescan_soon(&mut self, ctx: &egui::Context) {
+        if self.scanning {
+            self.rescan_after = true;
+        } else {
+            self.rescan(ctx);
+        }
+    }
+
+    /// Point tracks at where a clean-up moved their files (`moves`: old
+    /// path key to new path, followed one after another), and save the
+    /// list, so My Music is right at once without waiting for a rescan.
+    fn follow_moves(&mut self, moves: &std::collections::HashMap<String, PathBuf>) {
+        if moves.is_empty() {
+            return;
+        }
+        let mut n = 0;
+        for t in self.library.iter_mut().chain(self.scan_buf.iter_mut()) {
+            let Some(was) = t.path.clone() else { continue };
+            let mut cur = was.clone();
+            for _ in 0..16 {
+                match moves.get(&crate::cleanup::path_key(&cur)) {
+                    // (Only files a clean-up touched are looked at on disk.)
+                    Some(next) if *next != cur && !cur.exists() => cur = next.clone(),
+                    _ => break,
+                }
+            }
+            if cur != was {
+                t.path = Some(cur);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.lib_version += 1;
+            library::save_cache(&self.library);
+            self.info(format!("My Music updated: {n} track(s) now point to where the clean-up moved them"));
+        }
+    }
+
+    /// Forget the cache and read every file again.
+    fn full_rescan(&mut self, ctx: &egui::Context) {
+        if self.scanning {
+            return;
+        }
+        library::clear_cache();
+        self.library.clear();
+        self.lib_sel.clear();
+        self.rescan(ctx);
+    }
+
+    fn add_folder(&mut self, ctx: &egui::Context) {
+        if let Some(dir) = rfd::FileDialog::new().set_title("Choose a music folder").pick_folder() {
+            if !self.settings.folders.contains(&dir) {
+                self.settings.folders.push(dir);
+                self.settings.save();
+            }
+            self.rescan(ctx);
+        }
+    }
+
+    fn add_files(&mut self, paths: Vec<PathBuf>) {
+        if self.showing_samples {
+            self.library.clear();
+            self.lib_sel.clear();
+            self.showing_samples = false;
+        }
+        let mut added = 0;
+        for p in paths {
+            if p.is_dir() {
+                if !self.settings.folders.contains(&p) {
+                    self.settings.folders.push(p.clone());
+                }
+                let mut files = Vec::new();
+                collect(&p, &mut files);
+                for f in files {
+                    if let Some(t) = library::load_file(&f) {
+                        self.library.push(t);
+                        added += 1;
+                    }
+                }
+            } else if let Some(t) = library::load_file(&p) {
+                if !self.library.iter().any(|x| x.path == t.path) {
+                    self.library.push(t);
+                    added += 1;
+                }
+                let inside_folder = self.settings.folders.iter().any(|f| p.starts_with(f));
+                if !inside_folder && !self.settings.files.contains(&p) {
+                    self.settings.files.push(p.clone());
+                }
+            }
+        }
+        self.settings.save();
+        library::save_cache(&self.library);
+        self.lib_version += 1;
+        self.info(format!("Added {added} track(s) to My Music"));
+    }
+
+    fn poll_events(&mut self) {
+        let latest = self.himd_rx.as_ref().and_then(|rx| rx.try_iter().last());
+        if let Some(list) = latest {
+            self.sync_himd(list);
+        }
+        if let Some(rx) = &self.scan_rx {
+            let mut done = None;
+            let mut found = Vec::new();
+            while let Ok(m) = rx.try_recv() {
+                match m {
+                    ScanMsg::Found(t) => found.push(t),
+                    ScanMsg::Done(n, reused) => done = Some((n, reused)),
+                }
+            }
+            if self.scan_live {
+                if !found.is_empty() {
+                    self.lib_version += 1;
+                }
+                self.library.extend(found);
+            } else {
+                self.scan_buf.extend(found);
+            }
+            if done.is_some() {
+                self.lib_version += 1;
+            }
+            if let Some((n, reused)) = done {
+                self.scanning = false;
+                self.scan_rx = None;
+                if !self.scan_live {
+                    // Swap in the checked list, keeping the selection by file.
+                    let picked: Vec<Option<PathBuf>> = self.lib_sel.iter().filter_map(|i| self.library.get(*i)).map(|t| t.path.clone()).collect();
+                    self.library = std::mem::take(&mut self.scan_buf);
+                    self.lib_sel = self
+                        .library
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, t)| picked.contains(&t.path))
+                        .map(|(i, _)| i)
+                        .collect();
+                    self.lib_anchor = None;
+                }
+                library::save_cache(&self.library);
+                self.settings.last_scan = library::now_secs();
+                self.settings.save();
+                if std::mem::take(&mut self.rescan_after) {
+                    let ctx = self.ctx.clone();
+                    self.rescan(&ctx);
+                }
+                let read = n - reused;
+                self.info(if read == 0 {
+                    format!("My Music: {n} tracks (all from the saved library, nothing changed)")
+                } else {
+                    format!("My Music: {n} tracks ({reused} unchanged, {read} new or changed)")
+                });
+            }
+        }
+        // Every tab's recorder, whether it is on screen or not.
+        for i in 0..self.others.len() {
+            std::mem::swap(&mut self.dev, &mut self.others[i]);
+            self.poll_dev_events();
+            std::mem::swap(&mut self.dev, &mut self.others[i]);
+        }
+        self.poll_dev_events();
+        self.sync_tabs();
+        // Listening: carry on with the next track, report files that won't play.
+        if let Some(e) = self.player.take_error() {
+            let playing = self.player.track;
+            let title = playing.and_then(|i| self.library.get(i)).map(|t| t.title.clone()).unwrap_or_default();
+            self.player.stop();
+            let gone = playing.and_then(|i| self.library.get(i)).and_then(|t| t.path.as_deref()).is_some_and(|p| !p.exists());
+            match playing {
+                // The file moved away while it was being opened: look for it.
+                Some(i) if gone => self.find_moved(i, self.preview_list.clone()),
+                _ => self.error(format!("Can't play \"{title}\": {e}")),
+            }
+        }
+        self.poll_finding();
+        // The sound output stopped taking audio (its device was unplugged,
+        // slept or switched): it is opened again and playback carries on.
+        match self.player.watch() {
+            Some(crate::player::OutputNews::Reopened(name)) => {
+                let on = if name.is_empty() { String::new() } else { format!(" ({name})") };
+                self.info(format!("The sound output had stopped or changed; playing through the current one{on}"));
+            }
+            Some(crate::player::OutputNews::Failed(e)) => self.error(format!("Can't play: {e}")),
+            None => {}
+        }
+        if self.player.take_ended() {
+            self.preview_step(1);
+        }
+    }
+
+    /// A message about the recorder in `self.dev`, named when there are several.
+    fn dev_log(&mut self, err: bool, s: String) {
+        let source = if self.dev.is_recorder() { self.dev.label.clone() } else { "Recorders".to_string() };
+        self.log_as(&source, err, s);
+    }
+
+    /// Handle what `self.dev`'s worker (and Hi-MD writer) reported.
+    fn poll_dev_events(&mut self) {
+        let mut events: Vec<Ev> = self.dev.ev.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        if let Some(rx) = &self.dev.himd_ev {
+            for ev in rx.try_iter() {
+                if matches!(ev, Ev::Idle) {
+                    self.dev.himd_busy = false;
+                    // Show the new tracks straight away.
+                    if let Some(d) = &self.dev.himd {
+                        if let Ok(d) = crate::himd::open(&d.root) {
+                            self.dev.himd = Some(d);
+                        }
+                    }
+                }
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            match ev {
+                Ev::Searching => {
+                    self.dev.conn = Conn::Searching;
+                    self.dev.conn_msg = "Looking for a recorder...".into();
+                }
+                Ev::Connected { name, demo, can_save } => {
+                    self.dev.conn_msg = String::new();
+                    if !demo {
+                        self.dev_log(false, format!("Connected to {name}"));
+                    }
+                    if demo && self.library.is_empty() {
+                        self.library = library::sample_tracks();
+                        self.showing_samples = true;
+                        self.lib_version += 1;
+                    }
+                    self.dev.conn = Conn::Connected { name, demo, can_save };
+                }
+                Ev::NotFound(m) => {
+                    self.dev.conn = Conn::Disconnected;
+                    // Nothing plugged in is just how things are, not an
+                    // error: the log says so plainly, and the recorder panel
+                    // keeps the full how-to.
+                    let (err, line) = if m == device::NONE_PLUGGED_IN {
+                        (false, "No MiniDisc player detected".to_string())
+                    } else {
+                        (true, m.clone())
+                    };
+                    if !line.is_empty() && self.log.last().map(|l| l.text != line).unwrap_or(true) {
+                        self.dev_log(err, line);
+                    }
+                    self.dev.conn_msg = m;
+                }
+                Ev::Disconnected(m) => {
+                    self.dev.conn = Conn::Disconnected;
+                    self.dev.disc = None;
+                    if !self.dev.himd_busy {
+                        self.dev.busy = None;
+                        // Tracks that were going to this recorder can't finish now.
+                        let id = self.dev.id;
+                        for q in self.queue.iter_mut().filter(|q| q.dev == id && q.state.active()) {
+                            q.state = match q.state {
+                                JobState::Cancelling(_) => JobState::Cancelled,
+                                _ => JobState::Failed("Lost contact with the recorder".into()),
+                            };
+                        }
+                    }
+                    self.dev.conn_msg = m.clone();
+                    self.dev_log(false, m);
+                }
+                Ev::Recorders(list) => self.recorders = list,
+                Ev::Disc(mut d) => {
+                    if self.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_EMPTYDISC").is_some() {
+                        // Preview of a blank disc being recorded (nothing is changed).
+                        if let Some(d) = &mut d {
+                            d.left_secs += d.used_secs;
+                            d.used_secs = 0.0;
+                            d.tracks.clear();
+                            d.groups.clear();
+                        }
+                    }
+                    if let Some(d) = &d {
+                        let n = d.tracks.len() as u16;
+                        self.dev.disc_sel.retain(|i| *i < n);
+                    } else {
+                        self.dev.disc_sel.clear();
+                    }
+                    self.dev.disc = d;
+                }
+                Ev::Status { state, track, time } => self.dev.play = (state, track, time),
+                Ev::Busy(s) => self.dev.busy = Some(s),
+                Ev::Idle => {
+                    self.dev.busy = None;
+                    self.dev.save_progress = None;
+                }
+                Ev::JobStarted(id) => self.set_job(id, JobState::Stage("Starting".into(), 0.0)),
+                Ev::JobStage(id, s) => self.set_job(id, JobState::Stage(s, 0.0)),
+                Ev::JobProgress(id, f) => {
+                    if id > u64::MAX - 10_000 {
+                        self.dev.save_progress = Some(f);
+                    } else if let Some(q) = self.queue.iter_mut().find(|q| q.job.id == id) {
+                        q.state = match &q.state {
+                            JobState::Stage(s, _) => JobState::Stage(s.clone(), f),
+                            JobState::Cancelling(_) => JobState::Cancelling(f),
+                            JobState::Cancelled => JobState::Cancelled,
+                            _ => JobState::Stage("Recording".into(), f),
+                        };
+                    }
+                }
+                Ev::JobDone(id, r) => {
+                    let title = self.queue.iter().find(|q| q.job.id == id).map(|q| q.job.title.clone()).unwrap_or_default();
+                    let was_cancelling = self.queue.iter().any(|q| q.job.id == id && matches!(q.state, JobState::Cancelling(_)));
+                    match r {
+                        // Each track's progress shows in the recorder's tab;
+                        // only failures go to the log too.
+                        Ok(()) => self.set_job(id, JobState::Done),
+                        Err(e) if e == device::CANCELLED => {
+                            let _ = was_cancelling;
+                            self.set_job(id, JobState::Cancelled);
+                        }
+                        Err(e) => {
+                            self.dev_log(true, format!("Couldn't record \"{title}\": {e}"));
+                            self.set_job(id, JobState::Failed(e));
+                        }
+                    }
+                }
+                Ev::Info(s) => self.dev_log(false, s),
+                Ev::Error(s) => self.dev_log(true, s),
+                Ev::DriverNeeded(d) => self.dev.driver_needed = d,
+                Ev::DriverInstalling(b) => {
+                    self.dev.driver_installing = b;
+                    if !b && self.show_usb {
+                        self.usb_list = crate::usbdriver::list_usb();
+                    }
+                }
+            }
+        }
+        // A disc title chosen during recording is set once it has finished.
+        if self.dev.title_after.is_some() && !self.transferring() && self.dev.busy.is_none() {
+            let t = self.dev.title_after.take().unwrap_or_default();
+            self.dev.title_hint = None;
+            if self.himd_active() {
+                self.himd_rename(None, t);
+            } else if self.connected() {
+                self.cmd(Cmd::RenameDisc(t));
+            }
+        }
+    }
+
+    /// The disc on the right is there and has no title.
+    fn untitled_disc(&self) -> bool {
+        if self.himd_active() {
+            self.dev.himd.as_ref().map(|d| d.title.trim().is_empty()).unwrap_or(false)
+        } else {
+            self.connected() && self.dev.disc.as_ref().map(|d| d.title.trim().is_empty()).unwrap_or(false)
+        }
+    }
+
+    /// A title for an untitled disc: from the music selected on the left, or
+    /// else from the music last sent to it.
+    fn title_suggestion(&self) -> Option<String> {
+        let sel: Vec<&library::LibTrack> = self.lib_sel.iter().filter_map(|i| self.library.get(*i)).collect();
+        library::suggest_disc_title(&sel).or_else(|| self.dev.title_hint.clone())
+    }
+
+    /// Under an untitled disc's name: the suggested title and a button to use it.
+    fn title_suggestion_row(&mut self, ui: &mut egui::Ui) {
+        if !self.untitled_disc() {
+            return;
+        }
+        if let Some(t) = self.dev.title_after.clone() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Will be named \"{t}\" when recording finishes")).size(12.0).color(AMBER));
+                if ui.small_button("Don't").clicked() {
+                    self.dev.title_after = None;
+                }
+            });
+            return;
+        }
+        let Some(t) = self.title_suggestion() else { return };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Suggested title:").size(12.0).color(DIM));
+            ui.label(RichText::new(format!("\"{t}\"")).size(12.0).color(AMBER));
+            let rec = self.transferring();
+            let tip = if rec { "Name the disc this as soon as recording has finished" } else { "Name the disc this" };
+            if ui.small_button("Use this title").on_hover_text(tip).clicked() {
+                if rec {
+                    self.dev.title_after = Some(t.clone());
+                } else if self.himd_active() {
+                    self.himd_rename(None, t.clone());
+                } else {
+                    self.cmd(Cmd::RenameDisc(t.clone()));
+                }
+            }
+            if !rec && ui.small_button("Edit...").on_hover_text("Change it before naming the disc").clicked() {
+                self.rename_disc = Some(t.clone());
+                self.focus_dialog = true;
+            }
+        });
+    }
+
+    fn set_job(&mut self, id: u64, s: JobState) {
+        if let Some(q) = self.queue.iter_mut().find(|q| q.job.id == id) {
+            // A cancelled track stays cancelled until the worker says it is done.
+            q.state = match (&q.state, s) {
+                (JobState::Cancelled, JobState::Stage(..) | JobState::Waiting) => JobState::Cancelled,
+                (JobState::Cancelling(f), JobState::Stage(..) | JobState::Waiting) => JobState::Cancelling(*f),
+                (_, s) => s,
+            };
+        }
+    }
+
+    /// Queue a track for recording.
+    fn enqueue(&mut self, job: SendJob) {
+        let dev = self.dev.id;
+        if !self.queue.iter().any(|q| q.dev == dev && q.state.active()) {
+            self.dev.batch_start = self.queue.len();
+            self.dev.batch_t0 = Some(std::time::Instant::now());
+        }
+        self.queue.push(QueueItem { job, state: JobState::Waiting, dev, label: None });
+    }
+
+    /// Recording to the recorder on screen is under way, or tracks are waiting for it.
+    fn transferring(&self) -> bool {
+        self.dev.himd_busy || self.queue.iter().any(|q| q.dev == self.dev.id && q.state.active())
+    }
+
+    /// Stop one transfer: a waiting one is dropped at once, the one being
+    /// written stops at the next safe point.
+    fn cancel_job(&mut self, id: u64) {
+        self.cancels.cancel(id);
+        if let Some(q) = self.queue.iter_mut().find(|q| q.job.id == id) {
+            q.state = match &q.state {
+                JobState::Waiting => JobState::Cancelled,
+                JobState::Stage(_, f) => JobState::Cancelling(*f),
+                s => s.clone(),
+            };
+        }
+    }
+
+    /// Listen to library track `i` on this computer; next / previous follow `list`.
+    fn preview(&mut self, i: usize, list: Vec<usize>) {
+        let Some(t) = self.library.get(i).cloned() else { return };
+        let Some(path) = t.path.clone() else {
+            self.error("The sample tracks have no sound; add your own music to listen to it here");
+            return;
+        };
+        if t.atrac.is_some() || matches!(t.kind.to_lowercase().as_str(), "oma" | "aea" | "atrac") {
+            self.error(format!("\"{}\" is already ATRAC-encoded, which can't be played here", t.title));
+            return;
+        }
+        if !path.exists() {
+            self.find_moved(i, list);
+            return;
+        }
+        match self.player.play(i, &path, t.secs) {
+            Ok(()) => self.preview_list = list,
+            Err(e) => {
+                self.player.stop();
+                self.error(format!("Can't play \"{}\": {e}", t.title));
+            }
+        }
+    }
+
+    /// Track `i`'s file isn't where My Music says: look for it nearby in the
+    /// background (not a whole rescan), then fix the list and play it.
+    fn find_moved(&mut self, i: usize, list: Vec<usize>) {
+        let Some(t) = self.library.get(i).cloned() else { return };
+        let Some(old) = t.path.clone() else { return };
+        if self.finding.as_ref().is_some_and(|f| f.old == old) {
+            return;
+        }
+        self.player.stop();
+        self.info(format!("\"{}\" isn't where it was; looking for it in nearby folders...", t.title));
+        let known: std::collections::HashSet<PathBuf> = self.library.iter().filter_map(|x| x.path.clone()).collect();
+        // Album-mates from the same folder that may have moved with it.
+        let mates: Vec<LibTrack> = self
+            .library
+            .iter()
+            .filter(|x| x.path.as_deref().is_some_and(|p| p != old && p.parent() == old.parent()))
+            .cloned()
+            .collect();
+        let roots = self.settings.folders.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.ctx.clone();
+        let title = t.title.clone();
+        let finding_old = old.clone();
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+            let mut out = Vec::new();
+            if let Some(new) = library::find_moved(&t, &roots, &known, deadline) {
+                let renew = |was: &LibTrack, at: &std::path::Path| {
+                    library::load_file(at).unwrap_or_else(|| LibTrack { path: Some(at.to_path_buf()), ..was.clone() })
+                };
+                out.push((old.clone(), renew(&t, &new)));
+                for m in &mates {
+                    let Some(p) = m.path.as_deref() else { continue };
+                    if p.exists() {
+                        continue;
+                    }
+                    let beside = new.parent().zip(p.file_name()).map(|(d, n)| d.join(n)).filter(|q| q.exists() && !known.contains(q));
+                    if let Some(q) = beside.or_else(|| crate::cleanup::moved_to(p)) {
+                        out.push((p.to_path_buf(), renew(m, &q)));
+                    }
+                }
+            }
+            let _ = tx.send(out);
+            ctx.request_repaint();
+        });
+        self.finding = Some(Finding { old: finding_old, title, list, rx });
+    }
+
+    /// A search started by `find_moved` finished: update My Music and play.
+    fn poll_finding(&mut self) {
+        let Some(f) = &self.finding else { return };
+        let Ok(found) = f.rx.try_recv() else { return };
+        let f = self.finding.take().unwrap();
+        if found.is_empty() {
+            self.error(format!(
+                "Can't play \"{}\": its file isn't at {} any more and wasn't found in the folders nearby. Press Rescan to bring My Music up to date.",
+                f.title,
+                f.old.display()
+            ));
+            return;
+        }
+        let mut main = None;
+        for (old, t) in &found {
+            if let Some(j) = self.library.iter().position(|x| x.path.as_deref() == Some(old.as_path())) {
+                if *old == f.old {
+                    main = Some(j);
+                }
+                self.library[j] = t.clone();
+            }
+        }
+        self.lib_version += 1;
+        library::save_cache(&self.library);
+        let new_place = found[0].1.path.as_deref().and_then(|p| p.parent()).map(|p| p.display().to_string()).unwrap_or_default();
+        let others = found.len() - 1;
+        self.info(if others == 0 {
+            format!("Found \"{}\" in {new_place} and updated My Music", f.title)
+        } else {
+            format!("Found \"{}\" in {new_place} and updated My Music, with {others} other track(s) from the same folder that had moved too", f.title)
+        });
+        if let Some(j) = main {
+            let list = if f.list.contains(&j) { f.list } else { self.lib_visible.clone() };
+            self.preview(j, list);
+        }
+    }
+
+    /// Play the track before (-1) or after (+1) the current one.
+    fn preview_step(&mut self, delta: i32) {
+        let Some(cur) = self.player.track else { return };
+        let list = if self.preview_list.contains(&cur) { self.preview_list.clone() } else { self.lib_visible.clone() };
+        let Some(pos) = list.iter().position(|x| *x == cur) else { return };
+        let next = pos as i64 + delta as i64;
+        if next < 0 || next as usize >= list.len() {
+            if delta < 0 {
+                self.player.seek(0.0);
+            } else {
+                self.player.stop();
+            }
+            return;
+        }
+        // Skip tracks that can't be played (samples, ATRAC files).
+        let mut k = next as usize;
+        loop {
+            let t = &self.library[list[k]];
+            if t.path.is_some() && t.atrac.is_none() {
+                self.preview(list[k], list.clone());
+                return;
+            }
+            let n = k as i64 + delta as i64;
+            if n < 0 || n as usize >= list.len() {
+                self.player.stop();
+                return;
+            }
+            k = n as usize;
+        }
+    }
+
+    /// Play / pause: the loaded track, or else the first selected (or shown) one.
+    fn preview_toggle(&mut self) {
+        if self.player.track.is_some() {
+            self.player.toggle();
+            return;
+        }
+        let first = self
+            .lib_visible
+            .iter()
+            .copied()
+            .find(|i| self.lib_sel.contains(i))
+            .or_else(|| self.lib_sel.iter().next().copied())
+            .or_else(|| self.lib_visible.first().copied());
+        if let Some(i) = first {
+            self.preview(i, self.lib_visible.clone());
+        }
+    }
+
+    /// Cancel everything going to one recorder (Some(tab)) or to all of them.
+    fn cancel_all(&mut self, dev: Option<u64>) {
+        let ids: Vec<u64> = self.queue.iter().filter(|q| q.state.active() && dev.map(|d| d == q.dev).unwrap_or(true)).map(|q| q.job.id).collect();
+        for id in &ids {
+            self.cancel_job(*id);
+        }
+    }
+
+    fn connected(&self) -> bool {
+        matches!(self.dev.conn, Conn::Connected { .. })
+    }
+
+    fn pending_secs(&self) -> f64 {
+        self.queue
+            .iter()
+            .filter(|q| q.dev == self.dev.id && matches!(q.state, JobState::Waiting | JobState::Stage(..)))
+            .map(|q| q.job.secs * q.job.mode.disc_factor())
+            .sum()
+    }
+
+    fn selected_secs(&self) -> f64 {
+        self.lib_sel.iter().filter_map(|i| self.library.get(*i)).map(|t| t.secs).sum::<f64>() * self.mode.disc_factor()
+    }
+
+    fn lp_available(&self) -> bool {
+        crate::encoder::resolve(&self.settings.encoder_path).is_some()
+    }
+
+    /// Read the Hi-MD disc's track list again.
+    fn reload_himd(&mut self) {
+        let Some(root) = self.dev.himd.as_ref().map(|d| d.root.clone()) else { return };
+        match crate::himd::open(&root) {
+            Ok(d) => self.dev.himd = Some(d),
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// Rename the Hi-MD disc (None) or one of its tracks (Some(position)).
+    fn himd_rename(&mut self, track: Option<usize>, name: String) {
+        if self.dev.himd_busy {
+            self.error("Wait for the current transfer to finish");
+            return;
+        }
+        let Some(root) = self.dev.himd.as_ref().map(|d| d.root.clone()) else { return };
+        let r = match track {
+            None => crate::himd_write::rename_disc(&root, &name),
+            Some(i) => crate::himd_write::rename_track(&root, i, &name),
+        };
+        match r {
+            Ok(()) => {
+                match track {
+                    None if name.trim().is_empty() => self.info("Removed the Hi-MD disc's title"),
+                    None => self.info(format!("Renamed the Hi-MD disc to \"{}\"", name.trim())),
+                    Some(i) => self.info(format!("Renamed track {} to \"{}\"", i + 1, name.trim())),
+                }
+                self.reload_himd();
+            }
+            Err(e) => self.error(format!("Couldn't rename: {e}")),
+        }
+    }
+
+    /// Erase every track on the Hi-MD disc, in the background.
+    fn himd_wipe(&mut self) {
+        use crate::himd_write::{self as hw, BatchError};
+        if self.dev.himd_busy {
+            self.error("Wait for the current transfer to finish");
+            return;
+        }
+        let Some(root) = self.dev.himd.as_ref().map(|d| d.root.clone()) else { return };
+        self.dev.himd_busy = true;
+        self.dev.busy = Some("Erasing the Hi-MD disc".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.dev.himd_ev = Some(rx);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let send = |e: Ev| {
+                let _ = tx.send(e);
+                ctx.request_repaint();
+            };
+            let r = match hw::wipe(&root) {
+                Ok(()) => Ok(()),
+                Err(BatchError::NeedsAdmin) => {
+                    send(Ev::Info("Windows asks for permission to erase the Hi-MD disc".into()));
+                    #[cfg(target_os = "windows")]
+                    {
+                        hw::wipe_elevated(&root)
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        Err("Windows only".to_string())
+                    }
+                }
+                Err(BatchError::Failed(e)) => Err(e),
+            };
+            match r {
+                Ok(()) => send(Ev::Info("Erased the Hi-MD disc. Use \"Safely remove\" in Windows before unplugging the recorder.".into())),
+                Err(e) => send(Ev::Error(format!("Erasing the Hi-MD disc failed: {e}"))),
+            }
+            send(Ev::Idle);
+        });
+    }
+
+    /// The disc side shows a Hi-MD disc (no Net MD recorder connected).
+    fn himd_active(&self) -> bool {
+        !self.connected() && self.dev.himd.is_some()
+    }
+
+    /// Record the selected music onto the Hi-MD disc, in the background.
+    fn send_himd(&mut self) {
+        use crate::himd_write::{self as hw, BatchError};
+        let Some(disc) = &self.dev.himd else { return };
+        if !cfg!(target_os = "windows") {
+            self.error("Recording to Hi-MD discs only works on Windows for now");
+            return;
+        }
+        if self.dev.himd_busy {
+            self.error("Wait for the current transfer to finish");
+            return;
+        }
+        let mode = self.himd_mode;
+        if mode.needs_encoder() && !self.lp_available() {
+            self.error(format!("{} needs the atracdenc encoder (see Settings), or choose PCM", mode.short()));
+            return;
+        }
+        let root = disc.root.clone();
+        // Room left in bytes (a little kept back for the track list and block headers).
+        let mut room = disc.free_bytes.map(|b| b as f64 - HIMD_SLACK_BYTES).unwrap_or(f64::MAX);
+        let mut left_out: Vec<String> = Vec::new();
+        let mut jobs = Vec::new();
+        for i in self.selected_in_order() {
+            let Some(t) = self.library.get(i).cloned() else { continue };
+            let Some(path) = t.path.clone() else {
+                self.error(format!("\"{}\" is a sample with no file; add your own music first", t.title));
+                continue;
+            };
+            let cost = himd_track_bytes(t.secs, mode);
+            if !left_out.is_empty() || cost > room {
+                left_out.push(t.title.clone());
+                continue;
+            }
+            room -= cost;
+            let job = SendJob {
+                id: self.next_id,
+                path: Some(path.clone()),
+                title: t.title.clone(),
+                secs: t.secs,
+                mode: RecMode::Sp,
+                atrac: None,
+                encoder: self.settings.encoder_path.clone(),
+            };
+            self.next_id += 1;
+            self.enqueue(job.clone());
+            if let Some(q) = self.queue.last_mut() {
+                q.label = Some(mode.short());
+            }
+            jobs.push((job.id, path, t.title.clone(), t.artist.clone(), t.album.clone()));
+        }
+        self.warn_left_out(jobs.len(), &left_out);
+        if jobs.is_empty() {
+            return;
+        }
+        self.dev.busy = Some("Writing to the Hi-MD disc".into());
+        self.dev.himd_busy = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.dev.himd_ev = Some(rx);
+        let encoder = self.settings.encoder_path.clone();
+        let ctx = self.ctx.clone();
+        let cancels = self.cancels.clone();
+        std::thread::spawn(move || {
+            let send = |e: Ev| {
+                let _ = tx.send(e);
+                ctx.request_repaint();
+            };
+            let mut prepared = Vec::new();
+            let mut ids = Vec::new();
+            for (id, path, title, artist, album) in jobs {
+                if cancels.is(id) {
+                    send(Ev::JobDone(id, Err(device::CANCELLED.into())));
+                    continue;
+                }
+                send(Ev::JobStarted(id));
+                send(Ev::JobStage(id, format!("Converting to {}", mode.short())));
+                match hw::prepare(&path, mode, &title, &artist, &album, &encoder) {
+                    Ok(p) => {
+                        send(Ev::JobStage(id, "Ready to write".into()));
+                        prepared.push(p);
+                        ids.push(id);
+                    }
+                    Err(e) => {
+                        send(Ev::JobDone(id, Err(e)));
+                    }
+                }
+            }
+            if !prepared.is_empty() {
+                for id in &ids {
+                    send(Ev::JobStage(*id, HIMD_QUEUED.into()));
+                }
+                let cancelled = |i: usize| cancels.is(ids[i]);
+                // Each track shows "Writing" in turn, then "Written" until the
+                // batch is signed at the end.
+                let mut current = usize::MAX;
+                let mut progress = |i: usize, f: f32| {
+                    if i != current {
+                        current = i;
+                        send(Ev::JobStage(ids[i], "Writing".into()));
+                    }
+                    if f >= 1.0 {
+                        send(Ev::JobStage(ids[i], HIMD_WRITTEN.into()));
+                    }
+                    send(Ev::JobProgress(ids[i], f));
+                };
+                let results = match hw::write_batch(&root, &prepared, &mut progress, &cancelled) {
+                    Ok(v) => Ok(v),
+                    Err(BatchError::NeedsAdmin) => {
+                        for id in &ids {
+                            send(Ev::JobStage(*id, "Writing (Windows asks for permission)".into()));
+                        }
+                        #[cfg(target_os = "windows")]
+                        {
+                            hw::write_batch_elevated(&root, &prepared, &cancelled)
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            Err("Windows only".to_string())
+                        }
+                    }
+                    Err(BatchError::Failed(e)) => Err(e),
+                };
+                match results {
+                    Ok(v) => {
+                        for (id, r) in ids.iter().zip(v) {
+                            send(Ev::JobDone(*id, r));
+                        }
+                        send(Ev::Info("Finished writing to the Hi-MD disc. Use \"Safely remove\" in Windows before unplugging the recorder.".into()));
+                    }
+                    Err(e) => {
+                        send(Ev::Error(format!("Hi-MD: {e}")));
+                        for id in &ids {
+                            send(Ev::JobDone(*id, Err(e.clone())));
+                        }
+                    }
+                }
+                for p in &prepared {
+                    let _ = std::fs::remove_file(&p.data_file);
+                }
+            }
+            send(Ev::Idle);
+        });
+    }
+
+    fn send_selected(&mut self) {
+        // Remember a title for an untitled disc from what's being sent.
+        if self.untitled_disc() && self.dev.title_after.is_none() {
+            let sel: Vec<&library::LibTrack> = self.lib_sel.iter().filter_map(|i| self.library.get(*i)).collect();
+            if let Some(t) = library::suggest_disc_title(&sel) {
+                self.dev.title_hint = Some(t);
+            }
+        }
+        if self.himd_active() {
+            self.send_himd();
+            return;
+        }
+        if !self.connected() {
+            self.error("Connect a recorder first");
+            return;
+        }
+        let Some(disc) = &self.dev.disc else {
+            self.error("Insert a disc in the recorder first");
+            return;
+        };
+        if disc.write_protected {
+            self.error("The disc is write-protected (slide the tab on the disc to record)");
+            return;
+        }
+        let demo = matches!(self.dev.conn, Conn::Connected { demo: true, .. });
+        // Room left on the disc (in SP seconds), less what's already queued.
+        let mut room = disc.left_secs - self.pending_secs();
+        let mut sent = 0;
+        let ids = self.selected_in_order();
+        let mut left_out: Vec<String> = Vec::new();
+        for i in ids {
+            let Some(t) = self.library.get(i).cloned() else { continue };
+            // Once one track doesn't fit, the rest are left out too, so the
+            // disc keeps the order they were picked in.
+            let cost = t.secs * self.mode.disc_factor() + TRACK_SLACK_SECS;
+            if !left_out.is_empty() || cost > room {
+                left_out.push(t.title.clone());
+                continue;
+            }
+            if t.path.is_none() && !demo {
+                self.error(format!("\"{}\" is a sample with no file; add your own music first", t.title));
+                continue;
+            }
+            let mode_ok = match (self.mode, t.atrac) {
+                (RecMode::Sp, Some(_)) => false,
+                (RecMode::Lp2, Some(AtracKind::Lp4)) | (RecMode::Lp4, Some(AtracKind::Lp2)) => false,
+                (RecMode::Sp, None) => true,
+                (_, Some(_)) => true,
+                (_, None) => demo || self.lp_available(),
+            };
+            if !mode_ok {
+                self.error(format!(
+                    "\"{}\" can't be recorded in {} (see Settings for LP2/LP4)",
+                    t.title,
+                    self.mode.short()
+                ));
+                continue;
+            }
+            let title = if self.settings.title_with_artist { t.display_title() } else { t.title.clone() };
+            let job = SendJob {
+                id: self.next_id,
+                path: t.path.clone(),
+                title,
+                secs: t.secs,
+                mode: self.mode,
+                atrac: t.atrac,
+                encoder: self.settings.encoder_path.clone(),
+            };
+            self.next_id += 1;
+            self.cmd(Cmd::Send(job.clone()));
+            self.enqueue(job);
+            room -= cost;
+            sent += 1;
+        }
+        self.warn_left_out(sent, &left_out);
+    }
+
+    /// The selected library tracks in the order shown on screen.
+    fn selected_in_order(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = self.lib_visible.iter().copied().filter(|i| self.lib_sel.contains(i)).collect();
+        for i in &self.lib_sel {
+            if !out.contains(i) {
+                out.push(*i);
+            }
+        }
+        out
+    }
+
+    /// How many of the selected tracks (in order) would fit on the disc on screen.
+    fn fitting_count(&self) -> Option<usize> {
+        let order = self.selected_in_order();
+        let (mut room, cost): (f64, Box<dyn Fn(f64) -> f64>) = if self.himd_active() {
+            let free = self.dev.himd.as_ref()?.free_bytes? as f64 - HIMD_SLACK_BYTES;
+            let mode = self.himd_mode;
+            (free, Box::new(move |s| himd_track_bytes(s, mode)))
+        } else {
+            let d = self.dev.disc.as_ref()?;
+            let f = self.mode.disc_factor();
+            (d.left_secs - self.pending_secs(), Box::new(move |s| s * f + TRACK_SLACK_SECS))
+        };
+        let mut n = 0;
+        for i in order {
+            let c = cost(self.library.get(i)?.secs);
+            if c > room {
+                break;
+            }
+            room -= c;
+            n += 1;
+        }
+        Some(n)
+    }
+
+    /// "only 4 of 6 fit" under the Send button.
+    fn fit_hint(&self, ui: &mut egui::Ui) {
+        let n = self.lib_sel.len();
+        if let Some(fit) = self.fitting_count() {
+            if fit < n {
+                let text = if fit == 0 { "none of these fit".to_string() } else { format!("only the first {fit} of {n} fit") };
+                ui.label(RichText::new(text).size(12.0).color(RED))
+                    .on_hover_text("Send adds the tracks that fit, in the order shown, and leaves the rest out");
+            }
+        }
+    }
+
+    /// Say which selected tracks didn't fit on the disc.
+    fn warn_left_out(&mut self, sent: usize, left_out: &[String]) {
+        if left_out.is_empty() {
+            return;
+        }
+        let names = left_out.iter().take(3).map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(", ");
+        let more = if left_out.len() > 3 { format!(" and {} more", left_out.len() - 3) } else { String::new() };
+        let msg = if sent == 0 {
+            format!("None of the selected tracks fit on the disc ({names}{more} too long for the space left)")
+        } else {
+            format!("Not all of the selection fits on the disc: {sent} track(s) added, {} left out ({names}{more})", left_out.len())
+        };
+        self.error(msg);
+    }
+
+    // -----------------------------------------------------------------------
+    // Drawing
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("top")
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(14, 10)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    // The app's own MiniDisc icon, made into a texture once.
+                    let id = egui::Id::unique("app_logo");
+                    let logo = ui.ctx().data_mut(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+                        let img = egui::ColorImage::from_rgba_unmultiplied([64, 64], &crate::icon::minidisc_rgba(64));
+                        let t = ui.ctx().load_texture("app_logo", img, egui::TextureOptions::LINEAR);
+                        ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+                        t
+                    });
+                    ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(32.0)));
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Disc Harbor").size(18.0).strong().color(TEXT));
+                        ui.label(RichText::new("MiniDisc music manager").size(11.0).color(DIM));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Help").clicked() {
+                            self.show_help = true;
+                        }
+                        if ui.button("Settings").clicked() {
+                            self.show_settings = true;
+                        }
+                        self.install_offer(ui);
+                        ui.add_space(10.0);
+                        // Each recorder has its own tab on the right; here just how many there are.
+                        let ready = self
+                            .all_devs()
+                            .filter(|d| d.is_recorder() && (matches!(d.conn, Conn::Connected { .. }) || d.himd.is_some()))
+                            .count();
+                        let busy = self.all_devs().filter(|d| d.is_recorder() && self.dev_active(d)).count();
+                        let (txt, col) = match (ready, busy) {
+                            (0, _) => ("No recorder connected".to_string(), DIM),
+                            (1, 0) => {
+                                let name = self.all_devs().find(|d| d.is_recorder() && (matches!(d.conn, Conn::Connected { .. }) || d.himd.is_some())).map(|d| d.label.clone()).unwrap_or_default();
+                                (format!("{name} connected"), GREEN)
+                            }
+                            (n, 0) => (format!("{n} recorders connected"), GREEN),
+                            (n, b) => (format!("{n} recorder{} connected, {b} busy", if n == 1 { "" } else { "s" }), AMBER),
+                        };
+                        pill(ui, &txt, col);
+                    });
+                });
+            });
+    }
+
+    fn bottom_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("bottom")
+            .resizable(true)
+            .default_size(150.0)
+            .min_size(70.0)
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 8)))
+            .show(ui, |ui| {
+                // App-wide news only: recorders coming and going, errors and
+                // the like. Recording progress lives in each recorder's tab.
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("LOG").size(11.0).strong().color(DIM));
+                    let errors = self.log.iter().filter(|l| l.err).count();
+                    if errors > 0 {
+                        ui.label(RichText::new(format!("{errors} error(s)")).size(11.0).color(RED));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add_enabled(!self.log.is_empty(), egui::Button::new("Clear").small()).clicked() {
+                            self.log.clear();
+                        }
+                        if ui
+                            .add_enabled(!self.log.is_empty(), egui::Button::new("Copy").small())
+                            .on_hover_text("Copy the whole log, to paste into a message")
+                            .clicked()
+                        {
+                            let text: String = self.log.iter().map(|l| l.line() + "\n").collect();
+                            ui.ctx().copy_text(text);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().id_salt("log").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                    if self.log.is_empty() {
+                        ui.label(RichText::new("Recorders connecting and disconnecting, errors and other news appear here.").color(DIM));
+                    }
+                    // Same columns on every line: time, level, source, message.
+                    let source_w = self.log.iter().map(|l| l.source.chars().count()).max().unwrap_or(0).clamp(8, 28) as f32 * 7.0;
+                    for l in &self.log {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            ui.add_sized([58.0, 16.0], egui::Label::new(RichText::new(l.at.format("%H:%M:%S").to_string()).size(12.0).monospace().color(DIM)))
+                                .on_hover_text(l.at.format("%A %e %B %Y, %H:%M:%S").to_string());
+                            let (tag, col) = if l.err { ("ERROR", RED) } else { ("INFO", ACCENT) };
+                            ui.add_sized([44.0, 16.0], egui::Label::new(RichText::new(tag).size(11.0).monospace().strong().color(col)));
+                            ui.allocate_ui_with_layout(Vec2::new(source_w, 16.0), Layout::left_to_right(Align::Center), |ui| {
+                                ui.set_width(source_w);
+                                ui.add(egui::Label::new(RichText::new(&l.source).size(12.0).color(AMBER)).truncate());
+                            });
+                            ui.add(egui::Label::new(RichText::new(&l.text).size(12.0).color(if l.err { RED } else { TEXT })).wrap());
+                        });
+                    }
+                });
+            });
+    }
+
+    fn library_panel(&mut self, ui: &mut egui::Ui) {
+        let width = (ui.available_width() * 0.46).max(360.0);
+        egui::Panel::left("library")
+            .resizable(true)
+            .default_size(width)
+            .min_size(320.0)
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(12)))
+            .show(ui, |ui| {
+                // The listening controls belong with browsing (music already
+                // playing carries on while the Add tab is open).
+                if self.lib_tab == 0 {
+                    egui::Panel::bottom("listen")
+                        .resizable(false)
+                        .frame(egui::Frame::new().fill(BG).inner_margin(Margin { left: 0, right: 0, top: 8, bottom: 0 }))
+                        .show(ui, |ui| self.preview_bar(ui));
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("My Music").size(17.0).strong().color(TEXT));
+                    ui.label(RichText::new(format!("{} tracks", self.library.len())).color(DIM));
+                    if self.scanning {
+                        ui.add(egui::Spinner::new().size(14.0));
+                        if !self.scan_live {
+                            ui.label(RichText::new("checking for changes").size(11.0).color(DIM));
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                // Two tabs: browsing and listening, and adding music (folders,
+                // files, ripping CDs). A rip carries on whichever is showing.
+                // On the right, once there is music, the tools that keep it
+                // up to date and tidy.
+                ui.horizontal(|ui| {
+                    let add_label = match (self.rip_progress(), self.rec_status()) {
+                        (_, Some(rec)) => format!("Add  ·  {rec}"),
+                        (Some((done, n)), None) => format!("Add  ·  ripping {done}/{n}"),
+                        (None, None) => "Add".to_string(),
+                    };
+                    let first = self.settings.folders.is_empty() && self.settings.files.is_empty();
+                    for (t, label, tip) in [
+                        (0u8, "Browse".to_string(), "Look through your music, listen to it and send it to a MiniDisc"),
+                        (1u8, add_label, "Add a music folder or single files, rip a CD, or record a record or tape"),
+                    ] {
+                        let on = self.lib_tab == t;
+                        let mut text = RichText::new(label).size(14.0);
+                        text = if on { text.strong().color(TEXT) } else { text.color(DIM) };
+                        // Until there is music, "Add" is where to start.
+                        let button = if t == 1 && first && !on {
+                            egui::Button::new(text.color(BG).strong()).fill(ACCENT)
+                        } else {
+                            egui::Button::new(text).selected(on).frame(on)
+                        };
+                        if ui.add(button.min_size(Vec2::new(0.0, 26.0))).on_hover_text(tip).clicked() && !on {
+                            self.lib_tab = t;
+                            if t == 1 && self.add_tab == 1 {
+                                self.open_ripper();
+                            }
+                        }
+                    }
+                    let has_sources = !self.settings.folders.is_empty() || !self.settings.files.is_empty();
+                    if has_sources {
+                        // Laid out from the right edge: added last to first.
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            self.clean_button(ui);
+                            let tip = match self.settings.last_scan {
+                                0 => "Look for new, changed or removed music files".to_string(),
+                                t => format!("Look for new, changed or removed music files\nLast checked {}", library::ago(library::now_secs().saturating_sub(t))),
+                            };
+                            if ui.add_enabled(!self.scanning, egui::Button::new("Rescan")).on_hover_text(tip).clicked() {
+                                let ctx = ui.ctx().clone();
+                                self.rescan(&ctx);
+                            }
+                        });
+                    }
+                });
+                ui.separator();
+                if self.lib_tab == 1 {
+                    self.add_music_tab(ui);
+                    return;
+                }
+                if self.showing_samples {
+                    ui.label(RichText::new("Sample tracks for the demo. Add a folder to see your own music.").size(11.0).color(AMBER));
+                }
+                self.rescan_reminder(ui);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let tree = self.settings.library_view != 1;
+                    let w = ui.available_width() - if tree { 335.0 } else { 465.0 };
+                    if self.shot.is_some() && self.lib_filter.is_empty() {
+                        // Screenshots can show the box with a search typed in.
+                        if let Ok(s) = std::env::var("DISC_HARBOR_PREVIEW_SEARCH") {
+                            self.lib_filter = s;
+                        }
+                    }
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.lib_filter)
+                            .hint_text("Search title, artist or album")
+                            .margin(Margin { left: 4, right: 24, top: 2, bottom: 2 })
+                            .desired_width(w.max(120.0)),
+                    );
+                    if (edit.has_focus() || edit.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.lib_filter.clear();
+                    }
+                    // A clear button inside the right end of the box.
+                    if !self.lib_filter.is_empty() {
+                        let c = egui::pos2(edit.rect.right() - 12.0, edit.rect.center().y);
+                        let hit = Rect::from_center_size(c, Vec2::splat(18.0));
+                        let x = ui.interact(hit, ui.scope_id().with("clear_search"), Sense::click()).on_hover_text("Clear the search");
+                        let colour = if x.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            ui.painter().circle_filled(c, 8.0, LINE);
+                            TEXT
+                        } else {
+                            DIM
+                        };
+                        let d = 3.5;
+                        let stroke = egui::Stroke::new(1.6, colour);
+                        ui.painter().line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
+                        ui.painter().line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], stroke);
+                        if x.clicked() {
+                            self.lib_filter.clear();
+                            edit.request_focus();
+                        }
+                    }
+                    if !tree {
+                        egui::ComboBox::from_id_salt("sort")
+                            .width(120.0)
+                            .selected_text(["Sort: Artist", "Sort: Title", "Sort: Album", "Sort: Length"][self.lib_sort as usize])
+                            .show_ui(ui, |ui| {
+                                for (i, n) in ["Artist", "Title", "Album", "Length"].iter().enumerate() {
+                                    ui.selectable_value(&mut self.lib_sort, i as u8, *n);
+                                }
+                            });
+                    }
+                    // View switch: artists, albums (folders) or one flat list.
+                    for (v, label, tip) in [
+                        (0u8, "Artists", "Group by artist, then album"),
+                        (2u8, "Albums", "Group by album (good for albums with many artists)"),
+                        (3u8, "Cover Art", "Browse albums by their covers, with the chosen album's tracks beside them"),
+                        (1u8, "All tracks", "One list of every track"),
+                    ] {
+                        if ui.selectable_label(self.settings.library_view == v, label).on_hover_text(tip).clicked() && self.settings.library_view != v {
+                            self.settings.library_view = v;
+                            self.settings.save();
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+
+                if self.library.is_empty() && !self.scanning {
+                    ui.add_space(30.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("Your music library is empty").size(15.0).color(TEXT));
+                        ui.label(RichText::new("Add a folder of MP3, FLAC, WAV, OGG or M4A files,\nor drag files onto this window.").color(DIM));
+                        ui.add_space(8.0);
+                        if ui.add(egui::Button::new(RichText::new("Add music folder").color(BG).strong()).fill(ACCENT)).clicked() {
+                            let ctx = ui.ctx().clone();
+                            self.add_folder(&ctx);
+                        }
+                    });
+                    return;
+                }
+                if self.settings.library_view == 3 {
+                    self.cover_view(ui);
+                    return;
+                }
+                if self.settings.library_view != 1 {
+                    self.artist_tree(ui);
+                    return;
+                }
+
+                let mut order: Vec<usize> = (0..self.library.len()).collect();
+                let f = self.lib_filter.to_lowercase();
+                if !f.is_empty() {
+                    order.retain(|i| {
+                        let t = &self.library[*i];
+                        t.title.to_lowercase().contains(&f) || t.artist.to_lowercase().contains(&f) || t.album.to_lowercase().contains(&f)
+                    });
+                }
+                let lib = &self.library;
+                match self.lib_sort {
+                    1 => order.sort_by(|a, b| lib[*a].title.to_lowercase().cmp(&lib[*b].title.to_lowercase())),
+                    2 => order.sort_by(|a, b| lib[*a].album.to_lowercase().cmp(&lib[*b].album.to_lowercase()).then_with(|| lib[*a].play_cmp(&lib[*b]))),
+                    3 => order.sort_by(|a, b| lib[*a].secs.total_cmp(&lib[*b].secs)),
+                    _ => order.sort_by(|a, b| {
+                        (lib[*a].artist.to_lowercase(), lib[*a].album.to_lowercase())
+                            .cmp(&(lib[*b].artist.to_lowercase(), lib[*b].album.to_lowercase()))
+                            .then_with(|| lib[*a].play_cmp(&lib[*b]))
+                    }),
+                }
+
+                let cols = [0.36, 0.24, 0.22, 0.09, 0.09];
+                header_row(ui, &["Title", "Artist", "Album", "Time", "Type"], &cols);
+                if self.library.is_empty() && !self.scanning {
+                    ui.add_space(30.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("Your music library is empty").size(15.0).color(TEXT));
+                        ui.label(RichText::new("Add a folder of MP3, FLAC, WAV, OGG or M4A files,\nor drag files onto this window.").color(DIM));
+                        ui.add_space(8.0);
+                        if ui.add(egui::Button::new(RichText::new("Add music folder").color(BG).strong()).fill(ACCENT)).clicked() {
+                            let ctx = ui.ctx().clone();
+                            self.add_folder(&ctx);
+                        }
+                    });
+                    return;
+                }
+                let mods = ui.input(|i| i.modifiers);
+                let mut clicked: Option<(usize, usize)> = None;
+                let mut dbl: Option<usize> = None;
+                let mut drag_start = false;
+                let mut listen: Option<usize> = None;
+                egui::ScrollArea::vertical().id_salt("lib").auto_shrink([false, false]).show_rows(ui, 24.0, order.len(), |ui, range| {
+                    for pos in range {
+                        let i = order[pos];
+                        let t = &self.library[i];
+                        let cells = [
+                            t.title.clone(),
+                            t.artist.clone(),
+                            t.album.clone(),
+                            fmt_time(t.secs),
+                            t.kind.clone(),
+                        ];
+                        let this = self.player.track == Some(i);
+                        let resp = table_row(ui, &cells, &cols, self.lib_sel.contains(&i), pos % 2 == 1, this.then_some(GREEN), 0);
+                        if resp.clicked() {
+                            clicked = Some((pos, i));
+                        }
+                        resp.context_menu(|ui| {
+                            let playing_this = this && self.player.is_playing();
+                            if ui.button(if playing_this { "Pause" } else { "Listen" }).clicked() {
+                                listen = Some(i);
+                                ui.close();
+                            }
+                            if ui.button("Send to the disc").clicked() {
+                                dbl = Some(i);
+                                ui.close();
+                            }
+                            tag_menu(ui, &self.library, menu_tracks(&self.lib_sel, i), self.library[i].path.clone());
+                        });
+                        if resp.double_clicked() {
+                            dbl = Some(i);
+                        }
+                        if resp.drag_started() {
+                            if !self.lib_sel.contains(&i) {
+                                clicked = Some((pos, i));
+                            }
+                            drag_start = true;
+                        }
+                    }
+                });
+                if let Some((pos, i)) = clicked {
+                    if mods.shift {
+                        if let Some(a) = self.lib_anchor.and_then(|a| order.iter().position(|x| *x == a)) {
+                            let (lo, hi) = if a < pos { (a, pos) } else { (pos, a) };
+                            if !mods.command {
+                                self.lib_sel.clear();
+                            }
+                            self.lib_sel.extend(order[lo..=hi].iter().copied());
+                        }
+                    } else if mods.command {
+                        if !self.lib_sel.remove(&i) {
+                            self.lib_sel.insert(i);
+                        }
+                        self.lib_anchor = Some(i);
+                    } else {
+                        self.lib_sel.clear();
+                        self.lib_sel.insert(i);
+                        self.lib_anchor = Some(i);
+                    }
+                }
+                if let Some(i) = dbl {
+                    self.lib_sel.clear();
+                    self.lib_sel.insert(i);
+                    self.send_selected();
+                }
+                if drag_start {
+                    self.dragging = true;
+                }
+                if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) && !ui.ctx().egui_wants_keyboard_input() {
+                    self.lib_sel.extend(order.iter().copied());
+                }
+                if let Some(i) = listen {
+                    if self.player.track == Some(i) {
+                        self.player.toggle();
+                    } else {
+                        self.preview(i, order.clone());
+                    }
+                }
+                self.lib_visible = order;
+            });
+    }
+
+    /// A gentle suggestion to look for new music when the last check is old
+    /// (the folders are never read by themselves on start, unless asked for in Settings).
+    fn rescan_reminder(&mut self, ui: &mut egui::Ui) {
+        let has_sources = !self.settings.folders.is_empty() || !self.settings.files.is_empty();
+        if !has_sources || self.scanning || self.showing_samples || self.scan_nudge_dismissed {
+            return;
+        }
+        let since = library::now_secs().saturating_sub(self.settings.last_scan);
+        let due = self.settings.last_scan == 0 || since > self.settings.scan_reminder_days.max(1) as u64 * 86400;
+        if !due {
+            return;
+        }
+        let when = if self.settings.last_scan == 0 { "a while ago".to_string() } else { library::ago(since) };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Your music folders were last checked {when}.")).size(11.5).color(AMBER));
+            if ui.small_button("Rescan now").on_hover_text("Look for new, changed or removed music files").clicked() {
+                let ctx = ui.ctx().clone();
+                self.rescan(&ctx);
+            }
+            if ui.small_button("Not now").on_hover_text("Hide this until the app is opened again").clicked() {
+                self.scan_nudge_dismissed = true;
+            }
+        });
+    }
+
+    /// Under the library: play / pause, stop, previous / next, a seek bar and
+    /// volume, for listening to music on this computer before sending it.
+    fn preview_bar(&mut self, ui: &mut egui::Ui) {
+        let playing = self.player.is_playing();
+        if playing || self.vu.moving() {
+            // Often enough for the level meters to move smoothly.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        } else if self.player.track.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        // Space plays / pauses when nothing else wants the keyboard.
+        let no_dialog = self.rename_track.is_none() && self.rename_disc.is_none() && self.group_name.is_none() && self.confirm.is_none();
+        if no_dialog && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(Key::Space)) {
+            self.preview_toggle();
+        }
+        let loaded = self.player.track.and_then(|i| self.library.get(i)).cloned();
+        let mut act: Option<&str> = None;
+        egui::Frame::new()
+            .fill(PANEL2)
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let button = |ui: &mut egui::Ui, g: Glyph, tip: &str, on: bool, big: bool| -> bool {
+                        let size = if big { Vec2::new(34.0, 30.0) } else { Vec2::new(28.0, 26.0) };
+                        let (r, resp) = ui.allocate_exact_size(size, if on { Sense::click() } else { Sense::hover() });
+                        let bg = if big { ACCENT } else if resp.hovered() && on { Color32::from_rgb(0x2a, 0x32, 0x3d) } else { PANEL };
+                        ui.painter().rect_filled(r, CornerRadius::same(if big { 15 } else { 4 }), if on { bg } else { bg.gamma_multiply(0.5) });
+                        let col = if big { BG } else if on { TEXT } else { DIM.gamma_multiply(0.5) };
+                        draw_glyph(ui.painter(), r.center() + if g == Glyph::Play { Vec2::new(1.0, 0.0) } else { Vec2::ZERO }, g, col);
+                        resp.on_hover_text(tip).clicked() && on
+                    };
+                    let has = loaded.is_some();
+                    if button(ui, Glyph::Prev, "Previous track", has, false) {
+                        act = Some("prev");
+                    }
+                    let (g, tip) = if playing { (Glyph::Pause, "Pause (Space)") } else { (Glyph::Play, "Listen on this computer (Space)") };
+                    if button(ui, g, tip, !self.library.is_empty(), true) {
+                        act = Some("toggle");
+                    }
+                    if button(ui, Glyph::Stop, "Stop", has, false) {
+                        act = Some("stop");
+                    }
+                    if button(ui, Glyph::Next, "Next track", has, false) {
+                        act = Some("next");
+                    }
+                    ui.add_space(6.0);
+                    // Volume on the right, what's playing in between.
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let mut v = self.player.volume();
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(70.0, 16.0), Sense::click_and_drag());
+                        if let Some(pt) = resp.interact_pointer_pos() {
+                            if resp.clicked() || resp.dragged() {
+                                v = ((pt.x - r.left()) / r.width()).clamp(0.0, 1.0);
+                                self.player.set_volume(v);
+                            }
+                        }
+                        let bar = Rect::from_center_size(r.center(), Vec2::new(r.width(), 4.0));
+                        ui.painter().rect_filled(bar, CornerRadius::same(2), PANEL);
+                        ui.painter().rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * v, bar.height())), CornerRadius::same(2), ACCENT);
+                        ui.painter().circle_filled(Pos2::new(bar.left() + bar.width() * v, bar.center().y), if resp.hovered() || resp.dragged() { 6.0 } else { 4.5 }, TEXT);
+                        resp.on_hover_text(format!("Volume {:.0}%", v * 100.0));
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::hover());
+                        draw_speaker(ui.painter(), r.center(), v, DIM);
+                        ui.add_space(8.0);
+                        let levels = self.player.take_levels();
+                        self.vu.update(levels, playing);
+                        self.vu.draw(ui);
+                        ui.add_space(6.0);
+                        ui.vertical(|ui| match &loaded {
+                            Some(t) => {
+                                ui.add(egui::Label::new(RichText::new(&t.title).size(13.0).color(if playing { GREEN } else { TEXT })).truncate());
+                                let sub = [t.artist.as_str(), t.album.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ·  ");
+                                ui.add(egui::Label::new(RichText::new(sub).size(11.0).color(DIM)).truncate());
+                            }
+                            None => {
+                                ui.add(egui::Label::new(RichText::new("Listen before you send").size(13.0).color(TEXT)).truncate());
+                                ui.add(
+                                    egui::Label::new(RichText::new("Select a track and press play or Space, or click the play button on a track").size(11.0).color(DIM))
+                                        .truncate(),
+                                );
+                            }
+                        });
+                    });
+                });
+                if loaded.is_some() {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let pos = self.player.position();
+                        let dur = self.player.duration().max(0.1);
+                        ui.label(RichText::new(fmt_time(pos)).size(11.0).monospace().color(DIM));
+                        let w = (ui.available_width() - 48.0).max(60.0);
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 14.0), Sense::click_and_drag());
+                        let p = ui.painter();
+                        let bar = Rect::from_center_size(r.center(), Vec2::new(r.width(), 5.0));
+                        p.rect_filled(bar, CornerRadius::same(2), PANEL);
+                        let ready = (self.player.decoded_secs() / dur).clamp(0.0, 1.0) as f32;
+                        p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * ready, bar.height())), CornerRadius::same(2), Color32::from_rgb(0x33, 0x3d, 0x4a));
+                        let frac = (pos / dur).clamp(0.0, 1.0) as f32;
+                        p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height())), CornerRadius::same(2), if playing { GREEN } else { ACCENT });
+                        let knob = Pos2::new(bar.left() + bar.width() * frac, bar.center().y);
+                        if resp.hovered() || resp.dragged() {
+                            p.circle_filled(knob, 6.0, TEXT);
+                        }
+                        if let Some(pt) = resp.interact_pointer_pos() {
+                            if resp.clicked() || resp.dragged() {
+                                let f = ((pt.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64;
+                                self.player.seek(f * dur);
+                            }
+                        }
+                        resp.on_hover_text("Click or drag to jump");
+                        ui.label(RichText::new(fmt_time(dur)).size(11.0).monospace().color(DIM));
+                    });
+                }
+            });
+        match act {
+            Some("prev") => {
+                if self.player.position() > 3.0 {
+                    self.player.seek(0.0);
+                } else {
+                    self.preview_step(-1);
+                }
+            }
+            Some("toggle") => self.preview_toggle(),
+            Some("stop") => self.player.stop(),
+            Some("next") => self.preview_step(1),
+            _ => {}
+        }
+    }
+
+    /// The library grouped by artist, or by album (`by_album`), regrouped
+    /// only when the library changes. Hand it back with `groups_cache = Some(..)`.
+    fn take_groups(&mut self, by_album: bool) -> ((u64, usize, bool, library::ArtistOptions), Vec<library::ArtistGroup>) {
+        let opts = library::ArtistOptions { hide_compilations: self.settings.hide_compilations, compilation_songs: self.settings.compilation_songs };
+        let key = (self.lib_version, self.library.len(), by_album, opts);
+        if self.groups_cache.as_ref().map(|c| c.0) != Some(key) {
+            let groups = if by_album { library::group_by_album(&self.library) } else { library::group_by_artist(&self.library, opts) };
+            self.multi_disc = groups
+                .iter()
+                .flat_map(|g| g.albums.iter())
+                .filter(|a| a.tracks.iter().any(|i| self.library[*i].disc_no != self.library[a.tracks[0]].disc_no))
+                .flat_map(|a| a.tracks.iter().copied())
+                .collect();
+            self.groups_cache = Some((key, groups));
+        }
+        self.groups_cache.take().unwrap()
+    }
+
+    /// My Music grouped like folders: artists A-Z, each opening into albums
+    /// and tracks; or (Albums view) albums A-Z, each opening into its tracks.
+    fn artist_tree(&mut self, ui: &mut egui::Ui) {
+        const ROW_H: f32 = 24.0;
+        let by_album = self.settings.library_view == 2;
+        let (key, groups) = self.take_groups(by_album);
+
+        // Search: only matching tracks, everything opened.
+        let f = self.lib_filter.trim().to_lowercase();
+        let searching = !f.is_empty();
+        let matches = |i: usize| {
+            let t = &self.library[i];
+            !searching || t.title.to_lowercase().contains(&f) || t.artist.to_lowercase().contains(&f) || t.album.to_lowercase().contains(&f)
+        };
+
+        // The rows currently visible, top to bottom.
+        enum Row {
+            Artist(usize),
+            Album(usize, usize),
+            /// A track, and what shows after its title (its artist on a
+            /// compilation, its album among an artist's compilation songs).
+            Track(usize, library::TrackNote),
+        }
+        // Inside "Compilations" the albums start closed (there are many),
+        // elsewhere open: the set holds the ones switched from that.
+        fn album_open(set: &std::collections::HashSet<(String, String)>, g: &library::ArtistGroup, a: &library::AlbumGroup) -> bool {
+            let switched = set.contains(&(g.key.clone(), a.name.to_lowercase()));
+            if g.key == library::COMPILATIONS_KEY { switched } else { !switched }
+        }
+        let mut rows: Vec<Row> = Vec::new();
+        let mut letters: Vec<(char, usize)> = Vec::new();
+        let mut track_order: Vec<usize> = Vec::new();
+        for (gi, g) in groups.iter().enumerate() {
+            let any = !searching || g.albums.iter().any(|a| a.tracks.iter().any(|i| matches(*i)));
+            if !any {
+                continue;
+            }
+            if letters.last().map(|l| l.0) != Some(g.letter) {
+                letters.push((g.letter, rows.len()));
+            }
+            rows.push(Row::Artist(gi));
+            if !(searching || self.expanded.contains(&g.key)) {
+                continue;
+            }
+            for (ai, a) in g.albums.iter().enumerate() {
+                if searching && !a.tracks.iter().any(|i| matches(*i)) {
+                    continue;
+                }
+                // The Albums view has no album rows: the group is the album.
+                if !by_album {
+                    rows.push(Row::Album(gi, ai));
+                    if !searching && !album_open(&self.collapsed_albums, g, a) {
+                        continue;
+                    }
+                }
+                for i in &a.tracks {
+                    if matches(*i) {
+                        rows.push(Row::Track(*i, a.note));
+                        track_order.push(*i);
+                    }
+                }
+            }
+        }
+
+        // A-Z bar and expand/collapse all.
+        let mut jump: Option<usize> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (c, row) in &letters {
+                let r = ui.add(egui::Button::new(RichText::new(c.to_string()).size(11.0).monospace()).min_size(Vec2::new(18.0, 18.0)).frame(false));
+                if r.on_hover_text(format!("Jump to {c}")).clicked() {
+                    jump = Some(*row);
+                }
+            }
+            ui.add_space(8.0);
+            if ui.small_button("Open all").clicked() {
+                self.expanded.extend(groups.iter().map(|g| g.key.clone()));
+                self.collapsed_albums.clear();
+            }
+            if ui.small_button("Close all").clicked() {
+                self.expanded.clear();
+            }
+            // How the Artists view shows compilations (albums by several artists).
+            if !by_album {
+                ui.add_space(12.0);
+                let hide = ui
+                    .checkbox(&mut self.settings.hide_compilations, "Hide compilations")
+                    .on_hover_text("Leave out the \"Compilations\" entry at the top, so the list is only artists with albums of their own. Compilations are still in the Albums and Cover Art views.");
+                let songs = ui
+                    .checkbox(&mut self.settings.compilation_songs, "Songs on compilations")
+                    .on_hover_text("Also list each artist's songs on compilations, under \"On compilations\" below their own albums. Off: an artist with only a song or two on compilations isn't listed.");
+                if hide.changed() || songs.changed() {
+                    self.settings.save();
+                }
+            }
+        });
+        ui.add_space(2.0);
+        let heading = if by_album { "Album / track" } else { "Artist / album / track" };
+        header_row(ui, &[heading, "", "Time", "Type"], &[0.6, 0.2, 0.1, 0.1]);
+
+        let mods = ui.input(|i| i.modifiers);
+        let mut toggle_artist: Option<String> = None;
+        let mut toggle_album: Option<(String, String)> = None;
+        let mut select_group: Option<(Vec<usize>, bool)> = None; // (tracks, add to selection)
+        let mut send_group: Option<Vec<usize>> = None;
+        let mut clicked: Option<usize> = None;
+        let mut dbl: Option<usize> = None;
+        let mut drag_start = false;
+        let mut listen: Option<usize> = None;
+        let now = ui.input(|i| i.time) as f32;
+        if self.player.is_playing() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+        }
+
+        let mut area = egui::ScrollArea::vertical().id_salt("lib-tree").auto_shrink([false, false]);
+        if let Some(r) = jump {
+            area = area.vertical_scroll_offset(r as f32 * (ROW_H + ui.spacing().item_spacing.y));
+        }
+        area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
+            for pos in range {
+                let w = ui.available_width();
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click_and_drag());
+                let p = ui.painter();
+                let hover = resp.hovered();
+                let y = rect.center().y;
+                let right = |text: String, frac: f32, color: Color32| {
+                    p.text(Pos2::new(rect.left() + w * frac, y), Align2::LEFT_CENTER, text, FontId::proportional(12.5), color);
+                };
+                match &rows[pos] {
+                    Row::Artist(gi) => {
+                        let g = &groups[*gi];
+                        let open = searching || self.expanded.contains(&g.key);
+                        let all: Vec<usize> = g.albums.iter().flat_map(|a| a.tracks.iter().copied()).collect();
+                        let sel = !all.is_empty() && all.iter().all(|i| self.lib_sel.contains(i));
+                        p.rect_filled(rect, CornerRadius::ZERO, if sel { ACCENT_DIM } else if hover { Color32::from_rgb(0x24, 0x2b, 0x35) } else { PANEL });
+                        draw_arrow(p, Pos2::new(rect.left() + 12.0, y), open, ACCENT);
+                        let clip = Rect::from_min_max(rect.min, Pos2::new(rect.left() + w * 0.58, rect.bottom()));
+                        let painted = p.with_clip_rect(clip).text(Pos2::new(rect.left() + 26.0, y), Align2::LEFT_CENTER, &g.name, FontId::proportional(14.0), if sel { Color32::WHITE } else { TEXT });
+                        let albums = g.albums.len();
+                        let plural = |n: usize| if n == 1 { "" } else { "s" };
+                        if by_album {
+                            // The album's artist (or "Compilation") after its name.
+                            let artist = g.albums.first().map(|a| a.name.as_str()).unwrap_or("");
+                            p.with_clip_rect(clip).text(Pos2::new(painted.right() + 10.0, y), Align2::LEFT_CENTER, artist, FontId::proportional(12.5), if sel { Color32::WHITE } else { DIM });
+                            right(format!("{} track{}", g.count, plural(g.count)), 0.6, DIM);
+                        } else {
+                            right(format!("{} track{}, {} album{}", g.count, plural(g.count), albums, plural(albums)), 0.6, DIM);
+                        }
+                        right(fmt_time(g.secs), 0.8, DIM);
+                        if resp.clicked() {
+                            if mods.command || mods.shift {
+                                select_group = Some((all.clone(), true));
+                            } else {
+                                toggle_artist = Some(g.key.clone());
+                            }
+                        }
+                        if resp.double_clicked() {
+                            select_group = Some((all.clone(), false));
+                        }
+                        if resp.drag_started() {
+                            select_group = Some((all.clone(), false));
+                            drag_start = true;
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button(if by_album { "Select album" } else { "Select all tracks" }).clicked() {
+                                select_group = Some((all.clone(), false));
+                                ui.close();
+                            }
+                            if ui.button(if by_album { "Send album to the disc" } else { "Send all to the disc" }).clicked() {
+                                send_group = Some(all.clone());
+                                ui.close();
+                            }
+                            let folder = all.first().and_then(|i| self.library[*i].path.clone());
+                            tag_menu(ui, &self.library, all.clone(), folder);
+                        });
+                    }
+                    Row::Album(gi, ai) => {
+                        let g = &groups[*gi];
+                        let a = &g.albums[*ai];
+                        let open = searching || album_open(&self.collapsed_albums, g, a);
+                        let sel = !a.tracks.is_empty() && a.tracks.iter().all(|i| self.lib_sel.contains(i));
+                        p.rect_filled(rect, CornerRadius::ZERO, if sel { ACCENT_DIM } else if hover { Color32::from_rgb(0x24, 0x2b, 0x35) } else { BG });
+                        draw_arrow(p, Pos2::new(rect.left() + 32.0, y), open, AMBER);
+                        let clip = Rect::from_min_max(rect.min, Pos2::new(rect.left() + w * 0.58, rect.bottom()));
+                        p.with_clip_rect(clip).text(Pos2::new(rect.left() + 46.0, y), Align2::LEFT_CENTER, &a.name, FontId::proportional(13.0), if sel { Color32::WHITE } else { AMBER });
+                        right(format!("{} track{}", a.tracks.len(), if a.tracks.len() == 1 { "" } else { "s" }), 0.6, DIM);
+                        right(fmt_time(a.secs), 0.8, DIM);
+                        if resp.clicked() {
+                            if mods.command || mods.shift {
+                                select_group = Some((a.tracks.clone(), true));
+                            } else {
+                                toggle_album = Some((g.key.clone(), a.name.to_lowercase()));
+                            }
+                        }
+                        if resp.double_clicked() {
+                            select_group = Some((a.tracks.clone(), false));
+                        }
+                        if resp.drag_started() {
+                            select_group = Some((a.tracks.clone(), false));
+                            drag_start = true;
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Select album").clicked() {
+                                select_group = Some((a.tracks.clone(), false));
+                                ui.close();
+                            }
+                            if ui.button("Send album to the disc").clicked() {
+                                send_group = Some(a.tracks.clone());
+                                ui.close();
+                            }
+                            let folder = a.tracks.first().and_then(|i| self.library[*i].path.clone());
+                            tag_menu(ui, &self.library, a.tracks.clone(), folder);
+                        });
+                    }
+                    Row::Track(i, note) => {
+                        let t = &self.library[*i];
+                        let sel = self.lib_sel.contains(i);
+                        p.rect_filled(rect, CornerRadius::ZERO, if sel { ACCENT_DIM } else if hover { Color32::from_rgb(0x24, 0x2b, 0x35) } else { BG });
+                        // The track number turns into a play button on hover, and bars while it plays.
+                        let spot = Rect::from_min_max(Pos2::new(rect.left() + 42.0, rect.top()), Pos2::new(rect.left() + 70.0, rect.bottom()));
+                        let on_spot = resp.hover_pos().map(|pt| spot.contains(pt)).unwrap_or(false);
+                        let this = self.player.track == Some(*i);
+                        if this && !on_spot {
+                            draw_playing_bars(p, Pos2::new(spot.center().x - 2.0, y), now, self.player.is_playing(), GREEN);
+                        } else if hover {
+                            let g = if this && self.player.is_playing() { Glyph::Pause } else { Glyph::Play };
+                            if on_spot {
+                                p.circle_filled(Pos2::new(spot.center().x - 2.0, y), 10.0, ACCENT);
+                            }
+                            draw_glyph(p, Pos2::new(spot.center().x - 2.0, y), g, if on_spot { BG } else { ACCENT });
+                        } else {
+                            let multi = t.disc_no > 0 && self.multi_disc.contains(i);
+                            let no = match (multi, t.track_no) {
+                                (true, n) if n > 0 => format!("{}-{:02}", t.disc_no, n),
+                                (_, n) if n > 0 => format!("{n:02}"),
+                                _ => "  ".into(),
+                            };
+                            // "CD-track" is wider, so it starts a little further left.
+                            let (x, size) = if multi { (rect.left() + 40.0, 10.5) } else { (rect.left() + 50.0, 11.5) };
+                            p.text(Pos2::new(x, y), Align2::LEFT_CENTER, no, FontId::monospace(size), DIM);
+                        }
+                        let clip = Rect::from_min_max(rect.min, Pos2::new(rect.left() + w * 0.58, rect.bottom()));
+                        let title_col = if sel { Color32::WHITE } else if this { GREEN } else { TEXT };
+                        let painted = p.with_clip_rect(clip).text(Pos2::new(rect.left() + 74.0, y), Align2::LEFT_CENTER, &t.title, FontId::proportional(13.0), title_col);
+                        let extra = match note {
+                            library::TrackNote::Artist => t.artist.trim(),
+                            library::TrackNote::Album => t.album.trim(),
+                            library::TrackNote::None => "",
+                        };
+                        if !extra.is_empty() {
+                            p.with_clip_rect(clip).text(Pos2::new(painted.right() + 8.0, y), Align2::LEFT_CENTER, extra, FontId::proportional(12.0), if sel { Color32::WHITE } else { DIM });
+                        }
+                        right(fmt_time(t.secs), 0.8, if sel { Color32::WHITE } else { DIM });
+                        right(t.kind.clone(), 0.9, DIM);
+                        let on_spot_click = resp.interact_pointer_pos().map(|pt| spot.contains(pt)).unwrap_or(false);
+                        if resp.clicked() && on_spot_click {
+                            listen = Some(*i);
+                        } else if resp.clicked() {
+                            clicked = Some(*i);
+                        }
+                        let i2 = *i;
+                        resp.context_menu(|ui| {
+                            let playing_this = this && self.player.is_playing();
+                            if ui.button(if playing_this { "Pause" } else { "Listen" }).clicked() {
+                                listen = Some(i2);
+                                ui.close();
+                            }
+                            if ui.button("Send to the disc").clicked() {
+                                send_group = Some(vec![i2]);
+                                ui.close();
+                            }
+                            tag_menu(ui, &self.library, menu_tracks(&self.lib_sel, i2), self.library[i2].path.clone());
+                        });
+                        if resp.double_clicked() && !on_spot_click {
+                            dbl = Some(*i);
+                        }
+                        if resp.drag_started() {
+                            if !self.lib_sel.contains(i) {
+                                clicked = Some(*i);
+                            }
+                            drag_start = true;
+                        }
+                    }
+                }
+            }
+        });
+        self.groups_cache = Some((key, groups));
+        if let Some(i) = listen {
+            if self.player.track == Some(i) {
+                self.player.toggle();
+            } else {
+                self.preview(i, track_order.clone());
+            }
+        }
+        self.lib_visible = track_order.clone();
+
+        if let Some(k) = toggle_artist {
+            if !self.expanded.remove(&k) {
+                self.expanded.insert(k);
+            }
+        }
+        if let Some(k) = toggle_album {
+            if !self.collapsed_albums.remove(&k) {
+                self.collapsed_albums.insert(k);
+            }
+        }
+        if let Some((tracks, add)) = select_group {
+            if !add {
+                self.lib_sel.clear();
+            }
+            self.lib_sel.extend(tracks);
+            self.lib_anchor = None;
+        }
+        if let Some(tracks) = send_group {
+            self.lib_sel = tracks.into_iter().collect();
+            self.send_selected();
+        }
+        if let Some(i) = clicked {
+            if mods.shift {
+                if let (Some(a), Some(b)) = (
+                    self.lib_anchor.and_then(|a| track_order.iter().position(|x| *x == a)),
+                    track_order.iter().position(|x| *x == i),
+                ) {
+                    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+                    if !mods.command {
+                        self.lib_sel.clear();
+                    }
+                    self.lib_sel.extend(track_order[lo..=hi].iter().copied());
+                }
+            } else if mods.command {
+                if !self.lib_sel.remove(&i) {
+                    self.lib_sel.insert(i);
+                }
+                self.lib_anchor = Some(i);
+            } else {
+                self.lib_sel = [i].into();
+                self.lib_anchor = Some(i);
+            }
+        }
+        if let Some(i) = dbl {
+            self.lib_sel = [i].into();
+            self.send_selected();
+        }
+        if drag_start {
+            self.dragging = true;
+        }
+        if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) && !ui.ctx().egui_wants_keyboard_input() {
+            self.lib_sel.extend(track_order.iter().copied());
+        }
+    }
+
+    /// The middle column while a Hi-MD disc is shown.
+    fn himd_send_column(&mut self, ui: &mut egui::Ui) {
+        use crate::himd_write::HimdMode;
+        let enc_ok = self.lp_available();
+        egui::ComboBox::from_id_salt("himd-mode")
+            .width(128.0)
+            .selected_text(self.himd_mode.short())
+            .show_ui(ui, |ui| {
+                for m in HimdMode::ALL {
+                    let ok = !m.needs_encoder() || enc_ok;
+                    let r = ui.add_enabled(ok, egui::Button::selectable(self.himd_mode == m, m.label()));
+                    if r.clicked() {
+                        self.himd_mode = m;
+                    }
+                    r.on_disabled_hover_text("Needs the atracdenc encoder - see Settings.");
+                }
+                ui.separator();
+                let r = ui.add(egui::Button::selectable(false, RichText::new("SP / LP2 / LP4 for any MD player...").color(DIM)));
+                if r.on_hover_text("Standard MiniDisc formats need the disc in MD format - see how").clicked() {
+                    self.show_sp_help = true;
+                }
+            });
+        ui.label(RichText::new("Hi-MD format: plays on Hi-MD players only").size(10.5).color(AMBER));
+        ui.add(egui::Label::new(RichText::new(self.himd_mode.note()).size(11.0).color(DIM)).wrap());
+        ui.add_space(12.0);
+        let n = self.lib_sel.len();
+        let can = cfg!(target_os = "windows") && !self.dev.himd_busy;
+        let enabled = n > 0 && can;
+        let btn = egui::Button::new(RichText::new("Send  >>").size(16.0).strong().color(if enabled { BG } else { DIM }))
+            .fill(if enabled { AMBER } else { PANEL2 })
+            .min_size(Vec2::new(128.0, 44.0))
+            .corner_radius(CornerRadius::same(6));
+        let tip = if !cfg!(target_os = "windows") {
+            "Recording to Hi-MD discs only works on Windows for now"
+        } else if self.dev.himd_busy {
+            "Wait for the current transfer to finish"
+        } else if n == 0 {
+            "Select music on the left first"
+        } else {
+            "Record the selected music onto the Hi-MD disc"
+        };
+        if ui.add_enabled(enabled, btn).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+            self.send_himd();
+        }
+        ui.add_space(8.0);
+        let secs: f64 = self.lib_sel.iter().filter_map(|i| self.library.get(*i)).map(|t| t.secs).sum();
+        let need = secs * self.himd_mode.bytes_per_sec();
+        ui.label(RichText::new(format!("{n} selected")).color(TEXT));
+        ui.label(RichText::new(format!("needs {}", fmt_mb(need))).size(12.0).color(DIM));
+        if let Some(free) = self.dev.himd.as_ref().and_then(|d| d.free_bytes) {
+            let col = if need > free as f64 { RED } else { GREEN };
+            ui.label(RichText::new(format!("free {}", fmt_mb(free as f64))).size(12.0).color(col));
+            let left = free as f64 / self.himd_mode.bytes_per_sec();
+            ui.label(RichText::new(format!("about {} of {}", fmt_time(left), self.himd_mode.short())).size(11.0).color(DIM));
+        }
+        self.fit_hint(ui);
+        ui.add_space(16.0);
+        ui.label(RichText::new("Tip: drag tracks onto the disc, or double-click one to send it.").size(10.5).color(DIM));
+    }
+
+    fn send_column(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("send")
+            .resizable(false)
+            .exact_size(150.0)
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(10, 12)))
+            .show(ui, |ui| {
+                ui.add_space((ui.available_height() * 0.30).max(10.0));
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("RECORD MODE").size(10.0).strong().color(DIM));
+                    if self.himd_active() {
+                        self.himd_send_column(ui);
+                        return;
+                    }
+                    let lp_ok = self.lp_available() || matches!(self.dev.conn, Conn::Connected { demo: true, .. });
+                    egui::ComboBox::from_id_salt("mode")
+                        .width(128.0)
+                        .selected_text(self.mode.short())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.mode, RecMode::Sp, RecMode::Sp.label());
+                            for m in [RecMode::Lp2, RecMode::Lp4] {
+                                let r = ui.add_enabled(lp_ok, egui::Button::selectable(self.mode == m, m.label()));
+                                if r.clicked() {
+                                    self.mode = m;
+                                }
+                                r.on_disabled_hover_text("Needs the atracdenc encoder - see Settings. Files that are already ATRAC LP2/LP4 can still be sent.");
+                            }
+                        });
+                    ui.label(
+                        RichText::new(match self.mode {
+                            RecMode::Sp => "Best quality",
+                            RecMode::Lp2 => "2x the time, good quality",
+                            RecMode::Lp4 => "4x the time, lower quality",
+                        })
+                        .size(11.0)
+                        .color(DIM),
+                    );
+                    ui.add_space(12.0);
+                    let n = self.lib_sel.len();
+                    let enabled = n > 0 && self.connected() && self.dev.disc.is_some();
+                    let btn = egui::Button::new(RichText::new("Send  >>").size(16.0).strong().color(if enabled { BG } else { DIM }))
+                        .fill(if enabled { ACCENT } else { PANEL2 })
+                        .min_size(Vec2::new(128.0, 44.0))
+                        .corner_radius(CornerRadius::same(6));
+                    if ui.add_enabled(enabled, btn).on_hover_text("Record the selected music onto the disc").clicked() {
+                        self.send_selected();
+                    }
+                    ui.add_space(8.0);
+                    // In the chosen mode's playing time, so switching modes updates it.
+                    let f = self.mode.disc_factor();
+                    let need = self.selected_secs() / f;
+                    ui.label(RichText::new(format!("{n} selected")).color(TEXT));
+                    ui.label(RichText::new(format!("needs {}", fmt_time(need))).size(12.0).color(DIM));
+                    if let Some(d) = &self.dev.disc {
+                        let free = (d.left_secs - self.pending_secs()) / f;
+                        let col = if need > free { RED } else { GREEN };
+                        ui.label(RichText::new(format!("free {} in {}", fmt_time(free.max(0.0)), self.mode.short())).size(12.0).color(col));
+                        if n > 0 && need <= free {
+                            ui.label(RichText::new(format!("{} left after", fmt_time(free - need))).size(11.0).color(DIM));
+                        }
+                    }
+                    self.fit_hint(ui);
+                    ui.add_space(16.0);
+                    ui.label(RichText::new("Tip: drag tracks onto the disc, or double-click one to send it.").size(10.5).color(DIM));
+                });
+            });
+    }
+
+    fn disc_panel(&mut self, ui: &mut egui::Ui) {
+        let resp = egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(12)))
+            .show(ui, |ui| {
+                self.device_tabs(ui);
+                if !self.connected() {
+                    if let Some(disc) = self.dev.himd.clone() {
+                        self.himd_view(ui, &disc);
+                    } else {
+                        self.no_recorder(ui);
+                    }
+                    return;
+                }
+                let Some(disc) = self.dev.disc.clone() else {
+                    ui.add_space(40.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(match self.dev.play.0 {
+                            PlayState::NoDisc => "No disc in the recorder",
+                            _ => "Reading the disc...",
+                        }).size(16.0).color(TEXT));
+                        ui.label(RichText::new("Insert a disc, then press Reload disc.").color(DIM));
+                    });
+                    return;
+                };
+                self.disc_header(ui, &disc);
+                ui.add_space(8.0);
+                self.busy_strip(ui);
+                if self.transfer_banner(ui) {
+                    ui.add_space(8.0);
+                }
+                self.last_session_line(ui);
+                let pulse = self.transferring().then(|| ui.input(|i| i.time) as f32);
+                capacity_bar(ui, &disc, self.pending_secs(), self.selected_secs(), self.mode, pulse);
+                ui.add_space(8.0);
+                self.disc_actions(ui, &disc);
+                ui.add_space(6.0);
+                self.disc_table(ui, &disc);
+            });
+        // Dropping dragged library tracks onto the disc side.
+        if self.dragging {
+            let pointer = ui.ctx().pointer_latest_pos();
+            if let Some(p) = pointer {
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("dragtip")));
+                let txt = format!("{} track(s)", self.lib_sel.len());
+                let r = Rect::from_min_size(p + Vec2::new(12.0, 8.0), Vec2::new(110.0, 24.0));
+                painter.rect_filled(r, CornerRadius::same(4), ACCENT);
+                painter.text(r.center(), Align2::CENTER_CENTER, txt, FontId::proportional(12.0), BG);
+                if resp.response.rect.contains(p) {
+                    painter.rect_stroke(resp.response.rect.shrink(3.0), CornerRadius::same(6), Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+                }
+            }
+            if ui.input(|i| i.pointer.any_released()) {
+                self.dragging = false;
+                if pointer.map(|p| resp.response.rect.contains(p)).unwrap_or(false) {
+                    self.send_selected();
+                }
+            }
+        }
+    }
+
+    /// One tab per recorder along the top of the right side, plus "Find
+    /// recorders", then a row with the on-screen recorder's own buttons.
+    fn device_tabs(&mut self, ui: &mut egui::Ui) {
+        if self.recorder_count() == 0 {
+            return;
+        }
+        let t = ui.input(|i| i.time) as f32;
+        struct TabInfo {
+            id: u64,
+            label: String,
+            status: String,
+            col: Color32,
+            active: bool,
+            frac: Option<f32>,
+            scout: bool,
+        }
+        let mut order: Vec<&Dev> = self.all_devs().collect();
+        order.sort_by_key(|d| (d.kind == DevKind::Scout, d.id));
+        let tabs: Vec<TabInfo> = order
+            .iter()
+            .map(|d| {
+                let active = d.is_recorder() && self.dev_active(d);
+                let mut frac = None;
+                let (status, col) = if d.kind == DevKind::Scout {
+                    match &d.driver_needed {
+                        Some(_) => ("A recorder needs a driver".to_string(), AMBER),
+                        None => ("Add another recorder".to_string(), DIM),
+                    }
+                } else if active {
+                    let items: Vec<&QueueItem> = self.queue.iter().filter(|q| q.dev == d.id).skip_while(|q| !q.state.active()).collect();
+                    let left = items.iter().filter(|q| q.state.active()).count();
+                    if left == 0 {
+                        (d.busy.clone().unwrap_or_else(|| "Busy".into()), AMBER)
+                    } else {
+                        let total = items.len().max(1);
+                        frac = Some(items.iter().map(|q| q.state.fraction()).sum::<f32>() / total as f32);
+                        (format!("Recording  ·  {left} to go"), AMBER)
+                    }
+                } else if d.himd.is_some() {
+                    ("Hi-MD mode  ·  ready".to_string(), GREEN)
+                } else {
+                    match &d.conn {
+                        Conn::Connected { .. } => ("Ready".to_string(), GREEN),
+                        Conn::Searching => ("Connecting...".to_string(), AMBER),
+                        Conn::Disconnected => ("Not connected".to_string(), DIM),
+                    }
+                };
+                let label = if d.kind == DevKind::Scout { "+  Find recorders".to_string() } else { d.label.clone() };
+                TabInfo { id: d.id, label, status, col, active, frac, scout: d.kind == DevKind::Scout }
+            })
+            .collect();
+        if tabs.iter().any(|x| x.active) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+        }
+        let mut pick = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            for tab in &tabs {
+                let sel = tab.id == self.dev.id;
+                let w = if tab.scout { 150.0 } else { 186.0 };
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 42.0), Sense::click());
+                let p = ui.painter();
+                let bg = if sel {
+                    PANEL2
+                } else if resp.hovered() {
+                    Color32::from_rgb(0x1b, 0x20, 0x27)
+                } else {
+                    PANEL
+                };
+                p.rect_filled(r, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, bg);
+                if sel {
+                    p.rect_filled(Rect::from_min_size(Pos2::new(r.left(), r.bottom() - 2.5), Vec2::new(r.width(), 2.5)), CornerRadius::ZERO, ACCENT);
+                }
+                // Status light: steady when ready, pulsing while recording.
+                let dot = Pos2::new(r.left() + 13.0, r.top() + 14.0);
+                let a = if tab.active { 0.45 + 0.55 * (0.5 + 0.5 * (t * 5.0).sin()) } else { 1.0 };
+                if tab.scout {
+                    p.text(dot, Align2::CENTER_CENTER, "+", FontId::proportional(15.0), if tab.col == AMBER { AMBER } else { ACCENT });
+                } else {
+                    p.circle_filled(dot, 4.5, tab.col.gamma_multiply(a));
+                }
+                let clip = Rect::from_min_max(r.min, Pos2::new(r.right() - 6.0, r.bottom()));
+                let label = if tab.scout { tab.label.trim_start_matches("+  ").to_string() } else { tab.label.clone() };
+                p.with_clip_rect(clip).text(Pos2::new(r.left() + 24.0, r.top() + 14.0), Align2::LEFT_CENTER, label, FontId::proportional(13.0), if sel { TEXT } else { DIM });
+                p.with_clip_rect(clip).text(Pos2::new(r.left() + 24.0, r.top() + 30.0), Align2::LEFT_CENTER, &tab.status, FontId::proportional(10.5), tab.col.gamma_multiply(0.9));
+                if let Some(f) = tab.frac {
+                    let track = Rect::from_min_size(Pos2::new(r.left() + 6.0, r.bottom() - 6.0), Vec2::new(r.width() - 12.0, 2.0));
+                    p.rect_filled(track, CornerRadius::ZERO, LINE);
+                    p.rect_filled(Rect::from_min_size(track.min, Vec2::new(track.width() * f.clamp(0.0, 1.0), 2.0)), CornerRadius::ZERO, AMBER);
+                }
+                if resp.on_hover_text(&tab.label).clicked() {
+                    pick = Some(tab.id);
+                }
+            }
+        });
+        if let Some(id) = pick {
+            self.select_dev(id);
+        }
+        // The buttons for the recorder on screen.
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let kind = self.dev.kind.clone();
+            match &kind {
+                DevKind::Scout => {
+                    ui.label(RichText::new("Every recorder plugged in gets its own tab.").size(12.0).color(DIM));
+                }
+                DevKind::HiMd(root) => {
+                    let txt = self.dev.himd.as_ref().map(|d| d.status_name()).unwrap_or_else(|| format!("Drive {}", root.display()));
+                    ui.label(RichText::new(txt).size(12.0).color(DIM));
+                }
+                _ => {
+                    let txt = match &self.dev.conn {
+                        Conn::Connected { name, .. } => name.clone(),
+                        _ => self.dev.label.clone(),
+                    };
+                    ui.label(RichText::new(txt).size(12.0).color(DIM));
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &kind {
+                DevKind::Scout => {
+                    if ui.small_button("Try demo disc").clicked() {
+                        self.open_demo();
+                    }
+                    if ui.small_button("Look for recorders").clicked() {
+                        self.cmd(Cmd::Connect);
+                    }
+                }
+                DevKind::HiMd(root) => {
+                    if ui.small_button("Open drive").on_hover_text("Show the disc's drive in the file browser").clicked() {
+                        crate::himd::open_in_file_browser(root);
+                    }
+                    if ui.add_enabled(!self.dev.himd_busy, egui::Button::new("Reload disc").small()).clicked() {
+                        self.reload_himd();
+                    }
+                }
+                DevKind::Demo => {
+                    if ui.small_button("Close demo").clicked() {
+                        let id = self.dev.id;
+                        self.remove_dev(id);
+                    }
+                    if ui.small_button("Reload disc").clicked() {
+                        self.cmd(Cmd::Refresh);
+                    }
+                }
+                DevKind::NetMd(_) => match self.dev.conn.clone() {
+                    Conn::Connected { .. } => {
+                        let busy = self.transferring() || self.dev.busy.is_some();
+                        if ui.add_enabled(!busy, egui::Button::new("Disconnect").small()).on_disabled_hover_text("Wait for recording to finish").clicked() {
+                            self.cmd(Cmd::Disconnect);
+                        }
+                        if ui.add_enabled(!busy, egui::Button::new("Reload disc").small()).clicked() {
+                            self.cmd(Cmd::Refresh);
+                        }
+                    }
+                    Conn::Searching => {
+                        ui.add(egui::Spinner::new().size(14.0));
+                    }
+                    Conn::Disconnected => {
+                        if ui.small_button("Connect").clicked() {
+                            self.cmd(Cmd::Connect);
+                        }
+                    }
+                },
+            });
+        });
+        ui.add_space(6.0);
+    }
+
+    fn no_recorder(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(50.0);
+        ui.vertical_centered(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(90.0), Sense::hover());
+            draw_disc_icon(ui.painter(), r, if self.dev.conn == Conn::Searching { AMBER } else { LINE });
+            ui.add_space(10.0);
+            let scout = self.dev.kind == DevKind::Scout;
+            let heading = if self.dev.conn == Conn::Searching {
+                "Looking for recorders...".to_string()
+            } else if !scout {
+                format!("{} isn't connected", self.dev.label)
+            } else if self.recorder_count() > 0 {
+                "Add another recorder".to_string()
+            } else {
+                "No recorder connected".to_string()
+            };
+            ui.label(RichText::new(heading).size(18.0).color(TEXT));
+            ui.add_space(4.0);
+            if !self.dev.conn_msg.is_empty() {
+                let col = if self.dev.conn == Conn::Searching { DIM } else { AMBER };
+                ui.add(egui::Label::new(RichText::new(&self.dev.conn_msg).color(col)).wrap());
+            } else if scout {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Plug in a recorder with a disc inserted and it gets its own tab. Several recorders can record at the same time.").color(DIM),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let w = 340.0;
+                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                let connect = if scout { "Look for recorders" } else { "Connect" };
+                if ui.add(egui::Button::new(RichText::new(connect).color(BG).strong()).fill(ACCENT).min_size(Vec2::new(150.0, 32.0))).clicked() {
+                    self.cmd(Cmd::Connect);
+                }
+                if ui.add(egui::Button::new("Try demo disc").min_size(Vec2::new(110.0, 32.0))).clicked() {
+                    self.open_demo();
+                }
+                if ui.add(egui::Button::new("USB devices").min_size(Vec2::new(100.0, 32.0))).on_hover_text("See every USB device Windows can see, and set up drivers").clicked() {
+                    self.usb_list = crate::usbdriver::list_usb();
+                    self.show_usb = true;
+                }
+                if ui.add(egui::Button::new("Help").min_size(Vec2::new(60.0, 32.0))).clicked() {
+                    self.show_help = true;
+                }
+            });
+            ui.add_space(20.0);
+            if let Some((name, id, known)) = self.dev.driver_needed.clone() {
+                self.driver_card(ui, &name, &id, known);
+                ui.add_space(14.0);
+            }
+            if let Some((root, why)) = self.himd_problem.clone() {
+                ui.label(RichText::new(format!("Hi-MD disc in drive {}: {why}", root.display())).size(12.0).color(AMBER));
+                ui.add_space(8.0);
+            }
+            ui.label(RichText::new("Works with Net MD recorders and decks (Sony, Sharp, Aiwa, Kenwood, Panasonic),\nincluding Hi-MD Walkmans in either mode. Each recorder plugged in gets its own tab.").size(12.0).color(DIM));
+        });
+    }
+
+    /// A Hi-MD disc (recorder in Hi-MD mode, showing up as a drive): what's on it.
+    fn himd_view(&mut self, ui: &mut egui::Ui, disc: &crate::himd::HimdDisc) {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+            draw_disc_icon(ui.painter(), r, AMBER);
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    let title = if disc.title.is_empty() { "(untitled Hi-MD disc)".to_string() } else { disc.title.clone() };
+                    let r = ui.add(egui::Label::new(RichText::new(title).size(20.0).strong().color(TEXT)).sense(Sense::click()));
+                    if r.on_hover_text("Click to rename the disc").clicked() && !self.dev.himd_busy {
+                        let start = if disc.title.trim().is_empty() { self.title_suggestion().unwrap_or_default() } else { disc.title.clone() };
+                        self.rename_disc = Some(start);
+                        self.focus_dialog = true;
+                    }
+                    pill(ui, "HI-MD MODE", AMBER);
+                    match disc.disc_kind() {
+                        crate::himd::DiscKind::HiMd1Gb => pill(ui, "1 GB HI-MD DISC", ACCENT),
+                        crate::himd::DiscKind::StandardAsHiMd => pill(ui, "STANDARD MD, HI-MD FORMAT", ACCENT),
+                        crate::himd::DiscKind::Unknown => {}
+                    }
+                });
+                let mut info = String::new();
+                if let Some(d) = &disc.device {
+                    info.push_str(&format!("{d}  ·  "));
+                }
+                info.push_str(&format!(
+                    "Drive {}  ·  {} tracks  ·  {} of music",
+                    disc.drive_name(),
+                    disc.tracks.len(),
+                    fmt_time(disc.total_secs())
+                ));
+                if let Some(free) = disc.free_bytes {
+                    info.push_str(&format!("  ·  {} free", fmt_mb(free as f64)));
+                }
+                ui.label(RichText::new(info).color(DIM));
+                self.title_suggestion_row(ui);
+            });
+        });
+        ui.add_space(8.0);
+        self.busy_strip(ui);
+        if self.transfer_banner(ui) {
+            ui.add_space(8.0);
+        }
+        self.last_session_line(ui);
+        egui::Frame::new()
+            .fill(PANEL2)
+            .stroke(Stroke::new(1.0, AMBER.gamma_multiply(0.5)))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(if cfg!(target_os = "windows") {
+                            "Your recorder is in Hi-MD mode. Select music on the left, pick a format in the middle and press Send: \
+                             Disc Harbor encrypts and signs the tracks the way the recorder expects (based on the open-source himd-js library). \
+                             Hi-MD writing is new and hasn't been tried on every recorder yet, so try it first with a disc whose music you have elsewhere."
+                        } else {
+                            "Your recorder is in Hi-MD mode. Disc Harbor can show what's on this disc; recording to Hi-MD discs only works on Windows for now. \
+                             A standard MiniDisc (not formatted as Hi-MD) puts the recorder in Net MD mode, which works everywhere."
+                        })
+                        .size(12.0)
+                        .color(TEXT),
+                    )
+                    .wrap(),
+                );
+            });
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(RichText::new("Why is this disc in Hi-MD mode?").size(12.0).color(DIM))
+            .id_salt("why-himd")
+            .show(ui, |ui| {
+                let size = disc.total_bytes.map(|t| format!(" ({} in Hi-MD format)", fmt_mb(t as f64))).unwrap_or_default();
+                let kind = match disc.disc_kind() {
+                    crate::himd::DiscKind::HiMd1Gb => format!(
+                        "This is a 1 GB Hi-MD disc{size}. These discs only work in Hi-MD mode, so the recorder always connects in Hi-MD mode with one in it."
+                    ),
+                    crate::himd::DiscKind::StandardAsHiMd => format!(
+                        "This is a standard MiniDisc{size} that has been formatted as Hi-MD (a Hi-MD recorder formats a blank standard disc this way when its \"Disc Mode\" menu setting is Hi-MD). \
+                         To use it as a normal MiniDisc instead - SP, LP2 or LP4, playable in any MiniDisc player - set the recorder's Disc Mode to MD and format (erase) the disc on the recorder; see its manual. \
+                         It then connects in Net MD mode."
+                    ),
+                    crate::himd::DiscKind::Unknown => "Disc Harbor couldn't tell the disc's size.".to_string(),
+                };
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "{kind}\n\nDisc Harbor doesn't choose the mode: the recorder decides when a disc goes in and shows up on USB either as a Net MD device \
+                             (standard discs in MD format) or as a Hi-MD drive (1 GB Hi-MD discs, and standard discs formatted as Hi-MD). \
+                             Web MiniDisc Pro and SonicStage work the same way."
+                        ))
+                        .size(12.0)
+                        .color(TEXT),
+                    )
+                    .wrap(),
+                );
+            });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let busy = self.dev.himd_busy;
+            if ui.add_enabled(!busy, egui::Button::new("Rename disc")).clicked() {
+                let start = if disc.title.trim().is_empty() { self.title_suggestion().unwrap_or_default() } else { disc.title.clone() };
+                self.rename_disc = Some(start);
+                self.focus_dialog = true;
+            }
+            if ui
+                .add_enabled(!busy && cfg!(target_os = "windows"), egui::Button::new(RichText::new("Erase disc").color(RED)))
+                .on_hover_text("Erase every track on this Hi-MD disc (other files stored on it are kept)")
+                .clicked()
+            {
+                self.confirm = Some(Confirm::EraseDisc);
+            }
+            ui.separator();
+            if ui.button("Make an SP disc...").on_hover_text("How to record SP, LP2 or LP4 for any MiniDisc player").clicked() {
+                self.show_sp_help = true;
+            }
+            if ui
+                .button("Look for a Net MD recorder")
+                .on_hover_text("For a standard (non-Hi-MD) disc: the recorder then switches to Net MD mode")
+                .clicked()
+            {
+                self.scout_cmd(Cmd::Connect);
+            }
+        });
+        ui.add_space(6.0);
+        let cols = [0.06, 0.31, 0.19, 0.19, 0.1, 0.15];
+        header_row(ui, &["#", "Title", "Artist", "Album", "Time", "Format"], &cols);
+        let session = self.session_rows();
+        let mut cancel_track: Option<u64> = None;
+        if disc.tracks.is_empty() && !session.is_empty() {
+            egui::ScrollArea::vertical().id_salt("himd").auto_shrink([false, false]).show(ui, |ui| {
+                cancel_track = session_section(ui, &session, 0, &cols, 3);
+            });
+            if let Some(id) = cancel_track {
+                self.cancel_job(id);
+            }
+            return;
+        }
+        if disc.tracks.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("No music on this Hi-MD disc").size(15.0).color(TEXT));
+            });
+            return;
+        }
+        egui::ScrollArea::vertical().id_salt("himd").auto_shrink([false, false]).show(ui, |ui| {
+            for (i, t) in disc.tracks.iter().enumerate() {
+                let or_dash = |s: &str| if s.is_empty() { "-".to_string() } else { s.to_string() };
+                let cells = [
+                    format!("{:02}", i + 1),
+                    if t.title.is_empty() { "(no title)".into() } else { t.title.clone() },
+                    or_dash(&t.artist),
+                    or_dash(&t.album),
+                    fmt_time(t.secs),
+                    t.format(),
+                ];
+                let r = table_row(ui, &cells, &cols, false, i % 2 == 1, None, 1);
+                if r.double_clicked() && !self.dev.himd_busy {
+                    self.rename_track = Some((i as u16, t.title.clone()));
+                    self.focus_dialog = true;
+                }
+                r.context_menu(|ui| {
+                    if ui.add_enabled(!self.dev.himd_busy, egui::Button::new("Rename...")).clicked() {
+                        self.rename_track = Some((i as u16, t.title.clone()));
+                        self.focus_dialog = true;
+                        ui.close();
+                    }
+                });
+                let mut tip = String::new();
+                if let Some(d) = &t.date {
+                    tip.push_str(&format!("Recorded {d}\n"));
+                }
+                tip.push_str(&format!("{} kbps", t.kbps));
+                if t.protected {
+                    tip.push_str(" - copy-protected");
+                }
+                r.on_hover_text(tip);
+            }
+            cancel_track = session_section(ui, &session, disc.tracks.len(), &cols, 3);
+        });
+        if let Some(id) = cancel_track {
+            self.cancel_job(id);
+        }
+    }
+
+    /// The tracks of the recording session on screen, in order (cancelled and
+    /// failed ones left out). Empty when nothing is being recorded.
+    fn session_rows(&self) -> Vec<SessionRow> {
+        if !self.transferring() {
+            return Vec::new();
+        }
+        let start = self.dev.batch_start.min(self.queue.len());
+        self.queue[start..]
+            .iter()
+            .filter(|q| q.dev == self.dev.id)
+            .map(|q| SessionRow {
+                id: q.job.id,
+                title: q.job.title.clone(),
+                secs: q.job.secs,
+                mode: q.label.unwrap_or(q.job.mode.short()),
+                state: q.state.clone(),
+                himd: q.label.is_some(),
+            })
+            .collect()
+    }
+
+    /// After a recording session: one line saying how it went (the tracks
+    /// themselves are now in the disc's list), with any problems on hover.
+    fn last_session_line(&mut self, ui: &mut egui::Ui) {
+        if self.transferring() {
+            return;
+        }
+        let start = self.dev.batch_start.min(self.queue.len());
+        let me = self.dev.id;
+        let batch: Vec<&QueueItem> = self.queue[start..].iter().filter(|q| q.dev == me).collect();
+        if batch.is_empty() {
+            return;
+        }
+        let done = batch.iter().filter(|q| q.state == JobState::Done).count();
+        let failed: Vec<String> = batch.iter().filter_map(|q| if let JobState::Failed(e) = &q.state { Some(format!("{}: {e}", q.job.title)) } else { None }).collect();
+        let cancelled = batch.iter().filter(|q| q.state == JobState::Cancelled).count();
+        let mut parts = vec![format!("{done} recorded")];
+        if !failed.is_empty() {
+            parts.push(format!("{} failed", failed.len()));
+        }
+        if cancelled > 0 {
+            parts.push(format!("{cancelled} cancelled"));
+        }
+        let mut dismiss = false;
+        ui.horizontal(|ui| {
+            let col = if failed.is_empty() { GREEN } else { RED };
+            let r = ui.label(RichText::new(format!("Last recording session: {}", parts.join(" · "))).size(12.0).color(col));
+            if !failed.is_empty() {
+                r.on_hover_text(failed.join("\n"));
+            }
+            if ui.small_button("Dismiss").clicked() {
+                dismiss = true;
+            }
+        });
+        if dismiss {
+            self.dev.batch_start = self.queue.len();
+        }
+    }
+
+    /// Something the recorder on screen is busy with, other than recording
+    /// (saving a track to the computer, erasing...).
+    fn busy_strip(&mut self, ui: &mut egui::Ui) {
+        if self.transferring() {
+            return;
+        }
+        let Some(b) = self.dev.busy.clone() else { return };
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(13.0));
+            ui.label(RichText::new(b).size(12.0).color(AMBER));
+            if let Some(p) = self.dev.save_progress {
+                ui.add(egui::ProgressBar::new(p).desired_width(160.0).show_percentage());
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    /// Shown when a recorder is plugged in but Windows has no driver for it.
+    fn driver_card(&mut self, ui: &mut egui::Ui, name: &str, id: &str, known: bool) {
+        egui::Frame::new()
+            .fill(PANEL2)
+            .stroke(Stroke::new(1.0, AMBER.gamma_multiply(0.6)))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_max_width(460.0);
+                ui.vertical(|ui| {
+                    let head = if known { format!("{name} found - needs a USB driver") } else { format!("{name} found") };
+                    ui.label(RichText::new(head).size(15.0).strong().color(AMBER));
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Windows shows it as \"Unknown device\" because the old Sony driver isn't installed. \
+                                 Disc Harbor can attach WinUSB, the generic USB driver built into Windows. \
+                                 It's a one-time step: Windows will ask for permission, choose Yes.",
+                            )
+                            .size(12.0)
+                            .color(TEXT),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let label = if self.installing_driver() { "Setting up..." } else { "Set up USB driver" };
+                        let btn = egui::Button::new(RichText::new(label).color(BG).strong()).fill(AMBER).min_size(Vec2::new(160.0, 30.0));
+                        if ui.add_enabled(!self.installing_driver(), btn).clicked() {
+                            self.scout_cmd(Cmd::InstallDriver(id.to_string()));
+                        }
+                        if self.installing_driver() {
+                            ui.add(egui::Spinner::new());
+                        }
+                    });
+                    ui.add_space(6.0);
+                    egui::CollapsingHeader::new(RichText::new("Or do it by hand in Device Manager").size(12.0).color(DIM))
+                        .id_salt("manual-driver")
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(
+                                    "1. Find \"Unknown device\" under Other devices.\n\
+                                     2. Right-click it > Update driver > Browse my computer for drivers.\n\
+                                     3. Let me pick from a list of available drivers on my computer.\n\
+                                     4. Choose \"Universal Serial Bus devices\" > Next.\n\
+                                     5. Pick \"WinUsb Device\" on both sides > Next > Yes.\n\
+                                     6. Come back here: it connects by itself.",
+                                )
+                                .size(12.0)
+                                .color(TEXT),
+                            );
+                            if ui.button("Open Device Manager").clicked() {
+                                crate::usbdriver::open_device_manager();
+                            }
+                        });
+                });
+            });
+    }
+
+    /// While recording: an animated banner with what's being written and a
+    /// Cancel all button. Returns whether it was shown.
+    fn transfer_banner(&mut self, ui: &mut egui::Ui) -> bool {
+        if !self.transferring() {
+            return false;
+        }
+        let t = ui.input(|i| i.time) as f32;
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        let start = self.dev.batch_start.min(self.queue.len());
+        let me = self.dev.id;
+        let batch: Vec<&QueueItem> = self.queue[start..].iter().filter(|q| q.dev == me).collect();
+        let total = batch.len();
+        // The track being worked on (Hi-MD tracks that are written, or still
+        // waiting their turn, don't count).
+        let current = batch.iter().position(|q| match &q.state {
+            JobState::Stage(s, _) => s != HIMD_QUEUED && s != HIMD_WRITTEN,
+            JobState::Cancelling(_) => true,
+            _ => false,
+        });
+        // Progress weighted by length, and the time left at the pace so far.
+        let weight = |q: &QueueItem| q.job.secs.max(1.0);
+        let total_w: f64 = batch.iter().map(|q| weight(q)).sum();
+        let done_w: f64 = batch.iter().map(|q| weight(q) * q.state.fraction() as f64).sum();
+        let overall = if total_w > 0.0 { (done_w / total_w) as f32 } else { 0.0 };
+        let elapsed = self.dev.batch_t0.map(|t0| t0.elapsed().as_secs_f64()).unwrap_or(0.0);
+        let eta = (elapsed > 20.0 && overall > 0.02).then(|| elapsed * (total_w - done_w) / done_w.max(1e-6));
+        let eta_text = match eta {
+            None => "working out the time left".to_string(),
+            Some(s) => format!("{} left · {} so far", fmt_span(s), fmt_span(elapsed)),
+        };
+        let waiting = batch.iter().filter(|q| q.state == JobState::Waiting || matches!(&q.state, JobState::Stage(s, _) if s == HIMD_QUEUED)).count();
+        let all_written = total > 0 && batch.iter().all(|q| !matches!(&q.state, JobState::Waiting) && !matches!(&q.state, JobState::Stage(s, _) if s == HIMD_QUEUED));
+        let (line, stage) = match current.map(|i| (i, &batch[i])) {
+            Some((i, q)) => (
+                format!("Track {} of {}  ·  {}", i + 1, total, q.job.title),
+                match &q.state {
+                    JobState::Stage(s, f) => format!("{s} {:.0}%", f * 100.0),
+                    _ => "Cancelling...".to_string(),
+                },
+            ),
+            None if all_written && self.himd_active() => ("Finishing the disc".to_string(), "Saving the track list and signing it with the recorder".to_string()),
+            None if total > 0 => (format!("{total} track(s) queued"), "Getting ready".to_string()),
+            None => ("Working on the disc".to_string(), String::new()),
+        };
+        let heading = if self.himd_active() { "WRITING TO THE HI-MD DISC" } else { "RECORDING TO DISC" };
+        let mut cancel_all = false;
+        egui::Frame::new()
+            .fill(Color32::from_rgb(0x2a, 0x24, 0x1a))
+            .stroke(Stroke::new(1.0, AMBER.gamma_multiply(0.55 + 0.25 * (t * 3.0).sin())))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::hover());
+                    draw_spinning_disc(ui.painter(), r, t * 2.4, t);
+                    ui.add_space(8.0);
+                    // The button goes on the right first so the text never runs under it.
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let any = self.queue.iter().any(|q| q.dev == me && matches!(q.state, JobState::Waiting | JobState::Stage(..)));
+                        if ui
+                            .add_enabled(any, egui::Button::new(RichText::new("Cancel all").color(if any { RED } else { DIM })).min_size(Vec2::new(90.0, 28.0)))
+                            .on_hover_text("Stop the track being recorded to this recorder and drop every track still waiting for it.\nSingle tracks can be cancelled with the x in the list below.")
+                            .clicked()
+                        {
+                            cancel_all = true;
+                        }
+                        ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            // Blinking record light.
+                            let (dot, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                            let on = 0.35 + 0.65 * (0.5 + 0.5 * (t * 5.0).sin());
+                            ui.painter().circle_filled(dot.center(), 4.5, RED.gamma_multiply(on));
+                            ui.label(RichText::new(heading).size(12.0).strong().color(AMBER));
+                            if waiting > 0 {
+                                ui.label(RichText::new(format!("·  {waiting} waiting")).size(12.0).color(DIM));
+                            }
+                        });
+                        ui.add(egui::Label::new(RichText::new(&line).size(14.0).color(TEXT)).truncate());
+                        ui.horizontal(|ui| {
+                            let w = (ui.available_width() - 110.0).max(120.0);
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(w, 10.0), Sense::hover());
+                            draw_moving_bar(ui.painter(), r, overall, t);
+                            ui.label(RichText::new(format!("{:.0}% overall", overall * 100.0)).size(11.0).color(DIM));
+                        });
+                        ui.label(RichText::new(&eta_text).size(12.0).color(TEXT)).on_hover_text("Estimated from how fast this session has gone so far");
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(stage).size(11.0).color(AMBER.gamma_multiply(0.85)));
+                            ui.add(egui::Label::new(RichText::new("·  Playback and disc editing are paused until recording finishes").size(11.0).color(DIM)).truncate());
+                        });
+                    });
+                    });
+                });
+            });
+        if cancel_all {
+            self.cancel_all(Some(me));
+        }
+        true
+    }
+
+    fn disc_header(&mut self, ui: &mut egui::Ui, disc: &DiscInfo) {
+        let rec = self.transferring();
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+            draw_disc_icon(ui.painter(), r, ACCENT);
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                let title = if disc.title.is_empty() { "(untitled disc)".to_string() } else { disc.title.clone() };
+                let r = ui.add(egui::Label::new(RichText::new(title).size(20.0).strong().color(TEXT)).sense(Sense::click()));
+                if r.on_hover_text(if rec { "The disc can be renamed when recording has finished" } else { "Click to rename the disc" }).clicked() && !rec {
+                    let start = if disc.title.trim().is_empty() { self.title_suggestion().unwrap_or_default() } else { disc.title.clone() };
+                    self.rename_disc = Some(start);
+                    self.focus_dialog = true;
+                }
+                let mut info = format!("{} tracks  ·  {} used", disc.tracks.len(), fmt_time(disc.used_secs));
+                if !disc.groups.is_empty() {
+                    info.push_str(&format!("  ·  {} groups", disc.groups.len()));
+                }
+                if disc.write_protected {
+                    info.push_str("  ·  write-protected");
+                }
+                ui.label(RichText::new(info).color(DIM));
+                self.title_suggestion_row(ui);
+            });
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let st = match self.dev.play.0 {
+                PlayState::Playing => "Playing",
+                PlayState::Paused => "Paused",
+                PlayState::Seeking => "Seeking",
+                PlayState::NoDisc => "No disc",
+                PlayState::Reading => "Reading",
+                PlayState::Stopped => "Stopped",
+                PlayState::Unknown => "",
+            };
+            egui::Frame::new().fill(PANEL2).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(10, 5)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(format!("{:02}", self.dev.play.1 + 1)).monospace().size(15.0).color(ACCENT)).extend());
+                    ui.add(egui::Label::new(RichText::new(&self.dev.play.2).monospace().size(15.0).color(ACCENT)).extend());
+                    ui.add_sized([56.0, 18.0], egui::Label::new(RichText::new(st).size(11.0).color(DIM)));
+                });
+            });
+            ui.add_space(4.0);
+            // Transport controls, drawn as shapes so they look the same everywhere.
+            // While recording they are greyed out: the recorder can't play and record at once.
+            let icon = |ui: &mut egui::Ui, kind: Glyph, tip: &str| -> bool {
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(36.0, 30.0), if rec { Sense::hover() } else { Sense::click() });
+                let bg = if resp.hovered() && !rec { Color32::from_rgb(0x2a, 0x32, 0x3d) } else { PANEL2 };
+                ui.painter().rect_filled(r, CornerRadius::same(4), if rec { PANEL2.gamma_multiply(0.6) } else { bg });
+                draw_glyph(ui.painter(), r.center(), kind, if rec { DIM.gamma_multiply(0.45) } else { TEXT });
+                if rec {
+                    resp.on_hover_text("Not available while recording");
+                    return false;
+                }
+                resp.on_hover_text(tip).clicked()
+            };
+            if icon(ui, Glyph::Prev, "Previous track") {
+                self.cmd(Cmd::Prev);
+            }
+            let playing = self.dev.play.0 == PlayState::Playing;
+            if icon(ui, if playing { Glyph::Pause } else { Glyph::Play }, if playing { "Pause" } else { "Play" }) {
+                self.cmd(if playing { Cmd::Pause } else { Cmd::Play });
+            }
+            if icon(ui, Glyph::Stop, "Stop") {
+                self.cmd(Cmd::Stop);
+            }
+            if icon(ui, Glyph::Next, "Next track") {
+                self.cmd(Cmd::Next);
+            }
+            ui.add_space(6.0);
+            if icon(ui, Glyph::Eject, "Eject the disc") {
+                self.cmd(Cmd::Eject);
+            }
+            if let Some(t) = disc.tracks.get(self.dev.play.1 as usize) {
+                if matches!(self.dev.play.0, PlayState::Playing | PlayState::Paused) {
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(RichText::new(&t.title).color(GREEN)).truncate());
+                }
+            }
+        });
+    }
+
+    fn disc_actions(&mut self, ui: &mut egui::Ui, disc: &DiscInfo) {
+        let sel: Vec<u16> = self.dev.disc_sel.iter().copied().collect();
+        let n = disc.tracks.len() as u16;
+        let busy = self.dev.busy.is_some() || self.transferring();
+        let can_save = matches!(self.dev.conn, Conn::Connected { can_save: true, .. });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let one = sel.len() == 1;
+            if ui.add_enabled(one && !busy, egui::Button::new("Rename")).on_hover_text("Rename the selected track (F2)").clicked() {
+                let i = sel[0];
+                self.rename_track = Some((i, disc.tracks[i as usize].title.clone()));
+                self.focus_dialog = true;
+            }
+            if ui
+                .add_enabled(n > 0 && !busy, egui::Button::new("Name from album..."))
+                .on_hover_text("Say which album is on the disc: its track names are looked up on MusicBrainz, checked against the track lengths, and can be corrected before they're written")
+                .clicked()
+            {
+                self.open_album_namer();
+            }
+            if ui.add_enabled(one && !busy && sel[0] > 0, egui::Button::new("Move up")).clicked() {
+                self.cmd(Cmd::Move(sel[0], sel[0] - 1));
+                self.dev.disc_sel = [sel[0] - 1].into();
+            }
+            if ui.add_enabled(one && !busy && sel[0] + 1 < n, egui::Button::new("Move down")).clicked() {
+                self.cmd(Cmd::Move(sel[0], sel[0] + 1));
+                self.dev.disc_sel = [sel[0] + 1].into();
+            }
+            if ui.add_enabled(!sel.is_empty() && !busy, egui::Button::new(RichText::new("Delete").color(if sel.is_empty() { DIM } else { RED })))
+                .on_hover_text("Delete the selected tracks from the disc (Del)")
+                .clicked()
+            {
+                self.confirm = Some(Confirm::Delete(sel.clone()));
+            }
+            ui.separator();
+            let contiguous = !sel.is_empty() && sel.windows(2).all(|w| w[1] == w[0] + 1);
+            if ui.add_enabled(contiguous && !busy, egui::Button::new("Make group")).on_hover_text("Put the selected tracks (next to each other) into a named group").clicked() {
+                self.group_name = Some((sel.clone(), String::new()));
+                self.focus_dialog = true;
+            }
+            let in_group = sel.iter().any(|i| disc.group_of(*i).is_some());
+            if ui.add_enabled(in_group && !busy, egui::Button::new("Ungroup")).clicked() {
+                let groups: Vec<DiscGroup> = disc
+                    .groups
+                    .iter()
+                    .filter(|g| !g.tracks.iter().any(|t| sel.contains(t)))
+                    .cloned()
+                    .collect();
+                self.cmd(Cmd::SetGroups(groups));
+            }
+            ui.separator();
+            if ui
+                .add_enabled(one && !busy && can_save, egui::Button::new("Save to PC"))
+                .on_hover_text("Copy the track back to this computer")
+                .on_disabled_hover_text("Copying tracks back to the computer only works with the Sony MZ-RH1")
+                .clicked()
+            {
+                let start = self.settings.save_folder.clone().or_else(dirs::audio_dir);
+                let mut dlg = rfd::FileDialog::new().set_title("Save the track in...");
+                if let Some(s) = start {
+                    dlg = dlg.set_directory(s);
+                }
+                if let Some(dir) = dlg.pick_folder() {
+                    self.settings.save_folder = Some(dir.clone());
+                    self.settings.save();
+                    self.cmd(Cmd::SaveToPc(sel[0], dir));
+                }
+            }
+            if ui.add_enabled(!busy && n > 0, egui::Button::new(RichText::new("Erase disc").color(RED))).clicked() {
+                self.confirm = Some(Confirm::EraseDisc);
+            }
+        });
+    }
+
+    fn disc_table(&mut self, ui: &mut egui::Ui, disc: &DiscInfo) {
+        let cols = [0.07, 0.49, 0.2, 0.12, 0.12];
+        header_row(ui, &["#", "Title", "Group", "Time", "Mode"], &cols);
+        let session = self.session_rows();
+        let mut cancel_track: Option<u64> = None;
+        if disc.tracks.is_empty() && !session.is_empty() {
+            // Nothing on the disc yet: just the tracks being recorded.
+            egui::ScrollArea::vertical().id_salt("disc").auto_shrink([false, false]).show(ui, |ui| {
+                cancel_track = session_section(ui, &session, 0, &cols, 2);
+            });
+            if let Some(id) = cancel_track {
+                self.cancel_job(id);
+            }
+            return;
+        }
+        if disc.tracks.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("This disc is empty").size(15.0).color(TEXT));
+                ui.label(RichText::new("Select music on the left and press Send to record it here.").color(DIM));
+            });
+            return;
+        }
+        let mods = ui.input(|i| i.modifiers);
+        let mut clicked = None;
+        let mut dbl = None;
+        let playing_track = if matches!(self.dev.play.0, PlayState::Playing | PlayState::Paused) { Some(self.dev.play.1) } else { None };
+        let rec = self.transferring();
+        egui::ScrollArea::vertical().id_salt("disc").auto_shrink([false, false]).show(ui, |ui| {
+            let mut last_group: Option<String> = None;
+            for (i, t) in disc.tracks.iter().enumerate() {
+                let i = i as u16;
+                let group = disc.group_of(i).map(|g| g.title.clone());
+                if group != last_group {
+                    if let Some(g) = &group {
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(format!("{g}")).size(12.0).strong().color(AMBER));
+                    }
+                    last_group = group.clone();
+                }
+                let mode = if t.stereo { t.mode.to_string() } else { format!("{} mono", t.mode) };
+                let cells = [
+                    format!("{:02}", i + 1),
+                    if t.title.is_empty() { "(no title)".into() } else { t.title.clone() },
+                    group.unwrap_or_default(),
+                    fmt_time(t.secs),
+                    if t.protected { format!("{mode} (locked)") } else { mode },
+                ];
+                let accent = if playing_track == Some(i) { Some(GREEN) } else { None };
+                let r = table_row(ui, &cells, &cols, self.dev.disc_sel.contains(&i), i % 2 == 1, accent, 1);
+                if r.clicked() {
+                    clicked = Some(i);
+                }
+                if r.double_clicked() {
+                    dbl = Some(i);
+                }
+                r.context_menu(|ui| {
+                    if rec {
+                        ui.label(RichText::new("Not available while recording").size(12.0).color(DIM));
+                    }
+                    if ui.add_enabled(!rec, egui::Button::new("Play from here")).clicked() {
+                        self.cmd(Cmd::GoTo(i));
+                        ui.close();
+                    }
+                    if ui.add_enabled(!rec, egui::Button::new("Rename...")).clicked() {
+                        self.rename_track = Some((i, t.title.clone()));
+                        self.focus_dialog = true;
+                        ui.close();
+                    }
+                    if ui.add_enabled(!rec, egui::Button::new("Delete")).clicked() {
+                        self.confirm = Some(Confirm::Delete(vec![i]));
+                        ui.close();
+                    }
+                });
+            }
+            cancel_track = session_section(ui, &session, disc.tracks.len(), &cols, 2);
+        });
+        if let Some(id) = cancel_track {
+            self.cancel_job(id);
+        }
+        if let Some(i) = clicked {
+            if mods.shift {
+                if let Some(a) = self.dev.disc_anchor {
+                    let (lo, hi) = if a < i { (a, i) } else { (i, a) };
+                    if !mods.command {
+                        self.dev.disc_sel.clear();
+                    }
+                    self.dev.disc_sel.extend(lo..=hi);
+                }
+            } else if mods.command {
+                if !self.dev.disc_sel.remove(&i) {
+                    self.dev.disc_sel.insert(i);
+                }
+                self.dev.disc_anchor = Some(i);
+            } else {
+                self.dev.disc_sel = [i].into();
+                self.dev.disc_anchor = Some(i);
+            }
+        }
+        if let Some(i) = dbl.filter(|_| !rec) {
+            self.rename_track = Some((i, disc.tracks[i as usize].title.clone()));
+            self.focus_dialog = true;
+        }
+        let no_dialog = self.rename_track.is_none() && self.rename_disc.is_none() && self.group_name.is_none() && self.confirm.is_none();
+        if no_dialog && !rec && !ui.ctx().egui_wants_keyboard_input() {
+            if ui.input(|i| i.key_pressed(Key::Delete)) && !self.dev.disc_sel.is_empty() {
+                self.confirm = Some(Confirm::Delete(self.dev.disc_sel.iter().copied().collect()));
+            }
+            if ui.input(|i| i.key_pressed(Key::F2)) && self.dev.disc_sel.len() == 1 {
+                let i = *self.dev.disc_sel.iter().next().unwrap();
+                self.rename_track = Some((i, disc.tracks[i as usize].title.clone()));
+                self.focus_dialog = true;
+            }
+        }
+    }
+
+    /// Every USB device Windows can see, with its driver state.
+    fn usb_window(&mut self, ctx: &egui::Context) {
+        if !self.show_usb {
+            return;
+        }
+        let mut open = true;
+        let mut refresh = false;
+        egui::Window::new("USB devices").open(&mut open).collapsible(false).default_width(720.0).show(ctx, |ui| {
+            ui.label(RichText::new(
+                "Everything plugged in over USB, as Windows sees it. A MiniDisc recorder without a driver shows as \"Unknown device\" \
+                 with problem code 28. Unplug and replug the recorder to see which line it is.",
+            ).size(12.0).color(DIM));
+            ui.horizontal(|ui| {
+                if ui.button("Refresh").clicked() {
+                    refresh = true;
+                }
+                if ui.button("Copy list").on_hover_text("Copy this list, to paste into a message").clicked() {
+                    let text: String = self
+                        .usb_list
+                        .iter()
+                        .map(|e| format!("{} | {} | driver: {} | problem: {} | {}\n", e.name, e.ids(), e.service.as_deref().unwrap_or("none"), e.problem, e.instance_id))
+                        .collect();
+                    ui.ctx().copy_text(text);
+                }
+                if self.installing_driver() {
+                    ui.add(egui::Spinner::new());
+                    ui.label(RichText::new("Setting up a driver - choose Yes when Windows asks").color(AMBER));
+                }
+            });
+            ui.add_space(4.0);
+            let cols = [0.36, 0.12, 0.16, 0.14, 0.22];
+            header_row(ui, &["Device", "USB id", "Driver", "Status", ""], &cols);
+            egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (i, e) in self.usb_list.clone().iter().enumerate() {
+                    let w = ui.available_width();
+                    ui.horizontal(|ui| {
+                        let name = match e.known {
+                            Some(k) => format!("{} ({k})", e.name),
+                            None => e.name.clone(),
+                        };
+                        let col = if e.md_candidate() || e.known.is_some() { AMBER } else if e.has_driver() { DIM } else { TEXT };
+                        let cell = |ui: &mut egui::Ui, width: f32, text: RichText| {
+                            ui.allocate_ui_with_layout(Vec2::new(width, 22.0), Layout::left_to_right(Align::Center), |ui| {
+                                ui.set_width(width);
+                                ui.add(egui::Label::new(text).truncate());
+                            });
+                        };
+                        cell(ui, w * cols[0] - 8.0, RichText::new(name).color(col));
+                        cell(ui, w * cols[1] - 8.0, RichText::new(e.ids()).monospace().color(DIM));
+                        cell(ui, w * cols[2] - 8.0, RichText::new(e.service.as_deref().unwrap_or("none")).color(DIM));
+                        let status = if e.problem == 0 && e.service.is_some() {
+                            RichText::new("Working").color(GREEN)
+                        } else if e.problem == 28 || e.service.is_none() {
+                            RichText::new("No driver").color(RED)
+                        } else {
+                            RichText::new(format!("Problem {}", e.problem)).color(RED)
+                        };
+                        cell(ui, w * cols[3] - 8.0, status);
+                        if !e.has_driver() && !e.instance_id.to_uppercase().contains("&MI_") {
+                            let b = egui::Button::new(RichText::new("Set up driver").color(BG)).fill(AMBER);
+                            if ui.add_enabled(!self.installing_driver(), b).on_hover_text("Attach the WinUSB driver that comes with Windows").clicked() {
+                                self.scout_cmd(Cmd::InstallDriver(e.instance_id.clone()));
+                            }
+                        } else if e.is_winusb() && e.known.is_some() {
+                            if ui.button("Connect").clicked() {
+                                self.scout_cmd(Cmd::Connect);
+                            }
+                        }
+                    });
+                    let _ = i;
+                }
+                if self.usb_list.is_empty() {
+                    ui.label(RichText::new("No USB devices found.").color(DIM));
+                }
+            });
+            ui.add_space(6.0);
+            ui.label(RichText::new(
+                "Only set up a driver for your recorder: it replaces whatever Windows uses for that device. \
+                 If the recorder's line says \"unreadable\", Windows couldn't talk to it at all - try another cable or USB port.",
+            ).size(11.0).color(DIM));
+        });
+        if refresh {
+            self.usb_list = crate::usbdriver::list_usb();
+        }
+        self.show_usb = open;
+    }
+
+    /// How to get a disc the recorder will take SP (standard MD format) on.
+    fn sp_help_window(&mut self, ctx: &egui::Context) {
+        if !self.show_sp_help {
+            return;
+        }
+        let mut open = true;
+        let one_gb = self.dev.himd.as_ref().map(|d| d.disc_kind() == crate::himd::DiscKind::HiMd1Gb).unwrap_or(false);
+        egui::Window::new("Making an SP disc")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(520.0)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_max_width(520.0);
+                let text = |ui: &mut egui::Ui, s: &str, c: Color32| {
+                    ui.add(egui::Label::new(RichText::new(s).size(12.5).color(c)).wrap());
+                };
+                text(
+                    ui,
+                    "SP, LP2 and LP4 are the standard MiniDisc formats that play in any MiniDisc player. They only exist on discs in MD format. \
+                     A disc formatted as Hi-MD can only hold Hi-MD formats (PCM, ATRAC3plus, and Hi-MD's own LP2/LP4), so the SP option appears once the disc is in MD format.",
+                    TEXT,
+                );
+                ui.add_space(6.0);
+                if one_gb {
+                    text(ui, "The disc in your recorder now is a 1 GB Hi-MD disc, which can't be used in MD format. Use a standard 60, 74 or 80-minute disc for SP.", AMBER);
+                    ui.add_space(6.0);
+                }
+                ui.label(RichText::new("On a Hi-MD recorder:").strong().color(TEXT));
+                text(
+                    ui,
+                    "1. Put a standard 60, 74 or 80-minute MiniDisc in the recorder.\n\
+                     2. In the recorder's menu, set \"Disc Mode\" to MD (the name and place of this setting vary by model; see its manual).\n\
+                     3. If the disc was already formatted as Hi-MD, erase or format it on the recorder so it goes back to MD format. This deletes everything on the disc.\n\
+                     4. Plug the recorder in. It now connects in Net MD mode, Disc Harbor shows the normal disc view, and you can choose SP, LP2 or LP4 in the middle column.",
+                    TEXT,
+                );
+                ui.add_space(6.0);
+                text(
+                    ui,
+                    "Disc Harbor can't switch a disc back to MD format itself: in Hi-MD mode the recorder only accepts Hi-MD commands, and formatting to MD is done on the recorder.",
+                    DIM,
+                );
+                ui.add_space(8.0);
+                if ui.button("Look for a Net MD recorder now").clicked() {
+                    self.scout_cmd(Cmd::Connect);
+                    self.show_sp_help = false;
+                }
+            });
+        if !open {
+            self.show_sp_help = false;
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        self.sp_help_window(ctx);
+        self.usb_window(ctx);
+        self.album_namer_window(ctx);
+        // Rename disc / track / new group: one text box each.
+        let text_dialog = |title: &str, value: &mut String, focus: &mut bool| -> Option<bool> {
+            let mut result = None;
+            egui::Window::new(title)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    let r = ui.add(egui::TextEdit::singleline(value).desired_width(320.0));
+                    if *focus {
+                        r.request_focus();
+                        *focus = false;
+                    }
+                    ui.label(RichText::new("Letters, numbers and basic punctuation. Accents are simplified.").size(11.0).color(DIM));
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
+                            result = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            result = Some(false);
+                        }
+                    });
+                });
+            result
+        };
+
+        if let Some(mut v) = self.rename_disc.take() {
+            match text_dialog("Rename disc", &mut v, &mut self.focus_dialog) {
+                Some(true) if self.himd_active() => self.himd_rename(None, v),
+                Some(true) => self.cmd(Cmd::RenameDisc(v)),
+                Some(false) => {}
+                None => self.rename_disc = Some(v),
+            }
+        }
+        if let Some((i, mut v)) = self.rename_track.take() {
+            match text_dialog(&format!("Rename track {}", i + 1), &mut v, &mut self.focus_dialog) {
+                Some(true) if self.himd_active() => self.himd_rename(Some(i as usize), v),
+                Some(true) => self.cmd(Cmd::RenameTrack(i, v)),
+                Some(false) => {}
+                None => self.rename_track = Some((i, v)),
+            }
+        }
+        if let Some((tracks, mut v)) = self.group_name.take() {
+            match text_dialog("Name the new group", &mut v, &mut self.focus_dialog) {
+                Some(true) => {
+                    if let Some(d) = &self.dev.disc {
+                        let mut groups: Vec<DiscGroup> = d
+                            .groups
+                            .iter()
+                            .map(|g| DiscGroup { title: g.title.clone(), tracks: g.tracks.iter().filter(|t| !tracks.contains(t)).copied().collect() })
+                            .filter(|g| !g.tracks.is_empty())
+                            .collect();
+                        groups.push(DiscGroup { title: if v.trim().is_empty() { "Group".into() } else { v }, tracks });
+                        if self.transferring() {
+                            // The recorder can't change the disc mid-session.
+                            self.dev_log(false, "The new group will be saved when this recording session finishes".into());
+                        }
+                        self.cmd(Cmd::SetGroups(groups));
+                    }
+                }
+                Some(false) => {}
+                None => self.group_name = Some((tracks, v)),
+            }
+        }
+
+        if let Some(c) = self.confirm.take() {
+            let (title, body) = match &c {
+                Confirm::Delete(l) => ("Delete tracks", format!("Delete {} track(s) from the disc? This can't be undone.", l.len())),
+                Confirm::EraseDisc if self.himd_active() => (
+                    "Erase disc",
+                    "Erase every track and the title on this Hi-MD disc? Other files stored on the disc are kept. This can't be undone.".to_string(),
+                ),
+                Confirm::EraseDisc => ("Erase disc", "Erase every track on this disc? This can't be undone.".to_string()),
+            };
+            let mut keep = true;
+            egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(body);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(RichText::new(title).color(Color32::WHITE)).fill(RED)).clicked() {
+                        match &c {
+                            Confirm::Delete(l) => self.cmd(Cmd::Delete(l.clone())),
+                            Confirm::EraseDisc if self.himd_active() => self.himd_wipe(),
+                            Confirm::EraseDisc => self.cmd(Cmd::EraseDisc),
+                        }
+                        self.dev.disc_sel.clear();
+                        keep = false;
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        keep = false;
+                    }
+                });
+            });
+            if keep {
+                self.confirm = Some(c);
+            }
+        }
+
+        if self.show_settings {
+            let mut open = true;
+            egui::Window::new("Settings").open(&mut open).collapsible(false).default_width(460.0).show(ctx, |ui| {
+                ui.label(RichText::new("Music folders").strong());
+                let mut remove = None;
+                for (i, f) in self.settings.folders.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(f.display().to_string());
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    self.settings.folders.remove(i);
+                    self.settings.save();
+                    let ctx = ui.ctx().clone();
+                    self.rescan(&ctx);
+                }
+                if self.settings.folders.is_empty() {
+                    ui.label(RichText::new("None yet - use Add folder on My Music's \"Add\" tab.").color(DIM));
+                }
+                if !self.settings.files.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Plus {} single file(s) added by hand.", self.settings.files.len())).color(DIM));
+                        if ui.small_button("Remove them").clicked() {
+                            self.settings.files.clear();
+                            self.settings.save();
+                            let ctx = ui.ctx().clone();
+                            self.rescan(&ctx);
+                        }
+                    });
+                }
+                ui.separator();
+                ui.label(RichText::new("Saved library").strong());
+                ui.label(RichText::new(
+                    "The app remembers your music between runs, so it opens with the list ready without reading your folders. \
+                     Press Rescan to look for new music; it only reads files that are new or changed since last time.",
+                ).size(12.0).color(DIM));
+                if ui
+                    .checkbox(&mut self.settings.scan_on_start, "Check the music folders for changes every time the app starts")
+                    .on_hover_text("Off is best for large libraries: the folders are only read when you press Rescan")
+                    .changed()
+                {
+                    self.settings.save();
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Suggest a rescan when the last one is more than").color(TEXT));
+                    if ui.add(egui::DragValue::new(&mut self.settings.scan_reminder_days).range(1..=365)).changed() {
+                        self.settings.save();
+                    }
+                    ui.label(RichText::new("days old").color(TEXT));
+                });
+                if self.settings.last_scan > 0 {
+                    let since = library::now_secs().saturating_sub(self.settings.last_scan);
+                    ui.label(RichText::new(format!("Last checked {}.", library::ago(since))).size(12.0).color(DIM));
+                }
+                ui.horizontal(|ui| {
+                    let n = self.library.iter().filter(|t| t.path.is_some()).count();
+                    ui.label(RichText::new(format!("{n} tracks saved")).color(TEXT));
+                    if ui
+                        .add_enabled(!self.scanning, egui::Button::new("Re-read all music"))
+                        .on_hover_text("Forget the saved library and read every file's tags again")
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.full_rescan(&ctx);
+                    }
+                });
+                ui.separator();
+                ui.label(RichText::new("Ripping CDs").strong());
+                ui.label(RichText::new(
+                    "The \"Add\" tab of My Music rips a music CD into your library, carrying on in the background while you browse and listen. Album and track titles are looked up on \
+                     MusicBrainz, a free online music database, and covers come from the Cover Art Archive. Only the \
+                     CD's track layout is sent, nothing about you.",
+                ).size(12.0).color(DIM));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Save ripped CDs in").color(TEXT));
+                    ui.label(RichText::new(self.settings.rip_root().display().to_string()).color(DIM));
+                    if ui.small_button("Change...").clicked() {
+                        if let Some(dir) = rfd::FileDialog::new().set_title("Where should ripped CDs go?").pick_folder() {
+                            self.settings.rip_folder = Some(dir);
+                            self.settings.save();
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("File names").color(TEXT));
+                    if ui.add(egui::TextEdit::singleline(&mut self.settings.rip_pattern).desired_width(300.0)).on_hover_text(
+                        "Use / for folders. You can use:\n{albumartist}  {artist}  {album}  {title}\n{tracknumber}  {year}  {discnumber}",
+                    ).changed() {
+                        self.settings.save();
+                    }
+                });
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Format").color(TEXT));
+                    changed |= ui.radio_value(&mut self.settings.rip_format, 0, "FLAC (lossless, smaller)").changed();
+                    changed |= ui.radio_value(&mut self.settings.rip_format, 1, "WAV").changed();
+                });
+                changed |= ui.checkbox(&mut self.settings.rip_verify, "Read every part of the CD twice to catch read errors (slower)").changed();
+                changed |= ui.checkbox(&mut self.settings.rip_cover_file, "Also save the cover as a picture next to the tracks").changed();
+                changed |= ui.checkbox(&mut self.settings.rip_eject, "Eject the CD when ripping is done").changed();
+                if changed {
+                    self.settings.save();
+                }
+                ui.separator();
+                ui.label(RichText::new("Track titles").strong());
+                if ui.checkbox(&mut self.settings.title_with_artist, "Title tracks as \"Artist - Title\"").changed() {
+                    self.settings.save();
+                }
+                ui.separator();
+                ui.label(RichText::new("Long play (LP2 / LP4)").strong());
+                ui.label(RichText::new(
+                    "LP2 and LP4 fit 2x or 4x more music on a disc. Disc Harbor encodes them with atracdenc, a free open-source \
+                     ATRAC3 encoder (LGPL) that is built into the app on Windows. Its sound is good but not quite as good as \
+                     Sony's own encoder, especially in LP4. Files that are already ATRAC LP2/LP4 are sent as they are.",
+                ).size(12.0).color(DIM));
+                if self.settings.encoder_path.is_empty() {
+                    self.runtime_note(ui);
+                }
+                match crate::encoder::resolve(&self.settings.encoder_path) {
+                    Some(src) => ui.label(RichText::new(format!("Using {}.", src.describe())).size(12.0).color(GREEN)),
+                    None => ui.label(
+                        RichText::new("No encoder found: install atracdenc (e.g. from your package manager) or choose its program below.")
+                            .size(12.0)
+                            .color(AMBER),
+                    ),
+                };
+                ui.label(RichText::new("Use a different encoder program (optional):").size(12.0).color(DIM));
+                ui.horizontal(|ui| {
+                    let hint = if cfg!(target_os = "windows") { "Built-in atracdenc" } else { "atracdenc on your system" };
+                    if ui.add(egui::TextEdit::singleline(&mut self.settings.encoder_path).hint_text(hint).desired_width(280.0)).changed() {
+                        self.settings.save();
+                    }
+                    if ui.button("Browse...").clicked() {
+                        if let Some(f) = rfd::FileDialog::new().set_title("Choose an atracdenc program").pick_file() {
+                            self.settings.encoder_path = f.display().to_string();
+                            self.settings.save();
+                        }
+                    }
+                    if !self.settings.encoder_path.is_empty() && ui.button("Use built-in").clicked() {
+                        self.settings.encoder_path.clear();
+                        self.settings.save();
+                    }
+                });
+                if cfg!(target_os = "windows") {
+                    ui.separator();
+                    self.install_settings(ui);
+                }
+            });
+            self.show_settings = open;
+        }
+        self.install_window(ctx);
+
+        if self.show_help {
+            let mut open = true;
+            egui::Window::new("Help").open(&mut open).collapsible(false).default_width(520.0).show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+                    ui.label(RichText::new("Connecting a recorder").strong().size(15.0));
+                    ui.label("1. Plug the recorder in with its USB cable, switch it on and insert a disc.");
+                    ui.label("2. Windows: the recorder needs the generic \"WinUSB\" driver once. When you plug it in for the first time, Disc Harbor offers a \"Set up USB driver\" button: it attaches the WinUSB driver that comes with Windows (choose Yes when Windows asks). No extra tools, old Sony software or Sony drivers are needed.");
+                    ui.label("3. macOS: works without drivers.  Linux: run install.sh from the download once; it adds the permission rule that lets the app use MiniDisc recorders.");
+                    ui.label("4. Press Connect recorder. If nothing is found, press \"USB devices\" on the main screen: it lists everything Windows sees, and has a \"Set up driver\" button next to any device without a driver (the recorder shows as \"Unknown device\", problem code 28).");
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("What works").strong().size(15.0));
+                    ui.label("- See the disc: title, tracks, groups, times and free space.\n- Record music from MP3, FLAC, WAV, OGG or M4A in SP.\n- LP2 / LP4 with the built-in open-source encoder (atracdenc), or from files that are already ATRAC.\n- Rename the disc and tracks, delete, move, group, erase.\n- Play, pause, stop, skip and eject.\n- Copy tracks back to the computer (Sony MZ-RH1 only - other recorders block this).\n- Rip CDs into My Music (Windows): open the \"Add\" tab; ripping carries on while you use the rest of the app. Titles and covers are looked up online, tracks are saved as FLAC or WAV with their titles and cover, and \"Rip and send\" records them onto the disc straight after.");
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Not supported").strong().size(15.0));
+                    ui.label("- Hi-MD on macOS and Linux (Hi-MD works on Windows only for now).\n- Copying protected tracks off Hi-MD discs.\n- Old protected music libraries (OpenMG) from the original software.");
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Hi-MD discs").strong().size(15.0));
+                    ui.label("A Hi-MD recorder with a Hi-MD disc (or a disc formatted as Hi-MD) shows up in Windows as a drive, and gets its own tab here. Disc Harbor writes PCM, ATRAC3plus, LP2 and LP4 tracks straight onto it.");
+                    ui.label("Web MiniDisc Pro talks about \"restricted\" and \"unrestricted\" Hi-MD modes. Disc Harbor uses neither: it uses full Hi-MD access without exploits, the same approach as ElectronWMD. The recorder stays a normal Windows drive, and Sony's sign-in for the disc goes through Windows' own disc commands. Writing is not limited the way restricted mode is, and there is no firmware trick to load, no Zadig and no special \"HiMD\" USB device (VID 5341). Windows asks once for permission (admin) when a batch is written.");
+                    ui.label("Safety: before each change, a copy of the disc's track list is kept on this computer. If the recorder can't be asked to sign the change, the disc is put back the way it was. Every Hi-MD write and erase is noted in a log, which helps work out any problem.");
+                    if let Some(dir) = crate::himd_write::safety_dir() {
+                        if ui.button("Open the Hi-MD log and backups").clicked() {
+                            let _ = std::fs::create_dir_all(&dir);
+                            crate::himd::open_in_file_browser(&dir);
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Tips").strong().size(15.0));
+                    ui.label("- Shift-click and Ctrl-click select several tracks. Ctrl+A selects all music.\n- Double-click a disc track or press F2 to rename it; Del deletes.\n- Right-click a disc track to play from there.");
+                });
+            });
+            self.show_help = open;
+        }
+    }
+
+    fn handle_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(shot) = &mut self.shot else { return };
+        ctx.request_repaint();
+        shot.frame += 1;
+        if shot.done.load(Ordering::SeqCst) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if shot.frame >= 120 && !shot.requested {
+            shot.requested = true;
+            let path = shot.path.clone();
+            let done = shot.done.clone();
+            let c2 = ctx.clone();
+            ctx.request_screenshot(move |img| {
+                let [w, h] = img.resolution();
+                let mut buf = Vec::with_capacity(w * h * 4);
+                for p in img.pixels() {
+                    buf.extend_from_slice(&[p.r(), p.g(), p.b(), 255]);
+                }
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                match image::save_buffer(&path, &buf, w as u32, h as u32, image::ColorType::Rgba8) {
+                    Ok(()) => eprintln!("Saved screenshot to {}", path.display()),
+                    Err(e) => eprintln!("Couldn't save the screenshot: {e}"),
+                }
+                done.store(true, Ordering::SeqCst);
+                c2.request_repaint();
+            });
+        }
+        if shot.frame > 900 {
+            eprintln!("Screenshot timed out");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
+impl eframe::App for App {
+    /// For screenshots: `DISC_HARBOR_PREVIEW_POINTER=x,y` puts the mouse
+    /// there (to check what hovering shows).
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.shot.is_none() {
+            return;
+        }
+        if let Some(v) = std::env::var_os("DISC_HARBOR_PREVIEW_POINTER") {
+            let v = v.to_string_lossy().to_string();
+            if let Some((x, y)) = v.split_once(',').and_then(|(x, y)| Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))) {
+                raw_input.events.push(egui::Event::PointerMoved(Pos2::new(x, y)));
+                ctx.all_styles_mut(|s| {
+                    s.interaction.tooltip_delay = 0.0;
+                    s.interaction.show_tooltips_only_when_still = false;
+                });
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll_events();
+        self.poll_rip();
+        self.poll_rec();
+        self.poll_clean();
+        self.tag_editor(&ctx);
+        // Files dropped onto the window go into My Music.
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        if !dropped.is_empty() {
+            self.add_files(dropped);
+        }
+        // Keep the clock ticking while something is happening.
+        if self.dev.busy.is_some() || self.dev.play.0 == PlayState::Playing || self.scanning {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+
+        self.top_bar(ui);
+        self.bottom_bar(ui);
+        self.library_panel(ui);
+        self.send_column(ui);
+        self.disc_panel(ui);
+        self.dialogs(&ctx);
+
+        self.clean_window(&ctx);
+        self.handle_screenshot(&ctx);
+    }
+}
+
+fn collect(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect(&p, out);
+        } else if p
+            .extension()
+            .map(|x| crate::audio::AUDIO_EXTENSIONS.contains(&x.to_string_lossy().to_lowercase().as_str()))
+            .unwrap_or(false)
+        {
+            out.push(p);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing helpers
+
+/// "about 12 min", "about 1 h 05 min", "under a minute".
+fn fmt_span(secs: f64) -> String {
+    let m = (secs / 60.0).round() as u64;
+    match m {
+        0 => "under a minute".into(),
+        1..=59 => format!("about {m} min"),
+        _ => format!("about {} h {:02} min", m / 60, m % 60),
+    }
+}
+
+fn fmt_mb(bytes: f64) -> String {
+    if bytes >= 1e9 {
+        format!("{:.2} GB", bytes / 1e9)
+    } else {
+        format!("{:.0} MB", bytes / 1e6)
+    }
+}
+
+/// Fonts from the computer used where the built-in font has no character:
+/// typographic dashes and quotes (MusicBrainz writes "19‐2000" with a
+/// special hyphen), symbols, and Japanese, Chinese and Korean titles.
+/// Missing files are skipped. (file, index inside a font collection)
+const FALLBACK_FONTS: &[(&str, u32)] = &[
+    // Windows
+    ("C:/Windows/Fonts/segoeui.ttf", 0),
+    ("C:/Windows/Fonts/seguisym.ttf", 0),
+    ("C:/Windows/Fonts/YuGothR.ttc", 0),
+    ("C:/Windows/Fonts/msgothic.ttc", 0),
+    ("C:/Windows/Fonts/msyh.ttc", 0),
+    ("C:/Windows/Fonts/malgun.ttf", 0),
+    // macOS
+    ("/System/Library/Fonts/Helvetica.ttc", 0),
+    ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+    ("/System/Library/Fonts/AppleSDGothicNeo.ttc", 0),
+    // Linux
+    ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
+    ("/usr/share/fonts/TTF/DejaVuSans.ttf", 0),
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
+    ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 0),
+];
+
+fn add_fallback_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut added = 0;
+    let mut have_japanese = false;
+    for (path, index) in FALLBACK_FONTS {
+        // One Japanese font is enough (Yu Gothic, else MS Gothic).
+        if path.ends_with("msgothic.ttc") && have_japanese {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        have_japanese |= path.ends_with("YuGothR.ttc");
+        let name = format!("fallback-{added}");
+        let mut data = egui::FontData::from_owned(bytes);
+        data.index = *index;
+        fonts.font_data.insert(name.clone(), std::sync::Arc::new(data));
+        // After the built-in fonts, so normal text looks exactly as before.
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().push(name.clone());
+        }
+        added += 1;
+    }
+    if added > 0 {
+        ctx.set_fonts(fonts);
+    }
+}
+
+fn setup_style(ctx: &egui::Context) {
+    add_fallback_fonts(ctx);
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = BG;
+    v.window_fill = PANEL2;
+    v.extreme_bg_color = Color32::from_rgb(0x0c, 0x0e, 0x12);
+    v.faint_bg_color = ROW_ALT;
+    v.window_stroke = Stroke::new(1.0, LINE);
+    v.selection.bg_fill = ACCENT_DIM;
+    v.selection.stroke = Stroke::new(1.0, ACCENT);
+    v.hyperlink_color = ACCENT;
+    v.override_text_color = Some(TEXT);
+    v.widgets.inactive.weak_bg_fill = PANEL2;
+    v.widgets.inactive.bg_fill = PANEL2;
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2a, 0x32, 0x3d);
+    v.widgets.active.weak_bg_fill = ACCENT_DIM;
+    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive] {
+        w.corner_radius = CornerRadius::same(4);
+    }
+    ctx.set_visuals(v);
+    ctx.global_style_mut(|s| {
+        s.spacing.item_spacing = Vec2::new(8.0, 6.0);
+        s.spacing.button_padding = Vec2::new(10.0, 5.0);
+    });
+}
+
+fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
+    egui::Frame::new()
+        .fill(PANEL2)
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.0, color);
+                ui.label(RichText::new(text).size(12.0).color(TEXT));
+            });
+        });
+}
+
+/// A loudspeaker with as many sound waves as the volume asks for.
+fn draw_speaker(p: &egui::Painter, c: Pos2, volume: f32, col: Color32) {
+    p.rect_filled(Rect::from_center_size(c + Vec2::new(-4.5, 0.0), Vec2::new(3.0, 5.0)), CornerRadius::ZERO, col);
+    tri(p, [c + Vec2::new(-3.5, -2.5), c + Vec2::new(0.5, -6.0), c + Vec2::new(0.5, 6.0)], col);
+    tri(p, [c + Vec2::new(-3.5, -2.5), c + Vec2::new(0.5, 6.0), c + Vec2::new(-3.5, 2.5)], col);
+    let waves = if volume <= 0.01 { 0 } else if volume < 0.5 { 1 } else { 2 };
+    for k in 0..waves {
+        let rad = 3.5 + 3.0 * k as f32;
+        let pts: Vec<Pos2> = (-4..=4).map(|j| {
+            let a = j as f32 * 0.18;
+            c + Vec2::new(1.5 + rad * a.cos(), rad * a.sin())
+        }).collect();
+        p.add(egui::Shape::line(pts, Stroke::new(1.3, col)));
+    }
+}
+
+/// Three bouncing bars: this track is playing.
+fn draw_playing_bars(p: &egui::Painter, c: Pos2, t: f32, moving: bool, col: Color32) {
+    for k in 0..3 {
+        let h = if moving { 3.0 + 7.0 * (0.5 + 0.5 * (t * 7.0 + k as f32 * 1.9).sin()) } else { 4.0 + k as f32 * 2.0 };
+        let x = c.x - 5.0 + k as f32 * 4.5;
+        p.rect_filled(Rect::from_min_max(Pos2::new(x, c.y + 5.0 - h), Pos2::new(x + 3.0, c.y + 5.0)), CornerRadius::ZERO, col);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Glyph {
+    Play,
+    Pause,
+    Stop,
+    Prev,
+    Next,
+    Eject,
+}
+
+/// A small folder arrow: pointing right when closed, down when open.
+fn draw_arrow(p: &egui::Painter, c: Pos2, open: bool, col: Color32) {
+    let s = 4.5;
+    if open {
+        tri(p, [c + Vec2::new(-s, -s * 0.6), c + Vec2::new(s, -s * 0.6), c + Vec2::new(0.0, s * 0.8)], col);
+    } else {
+        tri(p, [c + Vec2::new(-s * 0.6, -s), c + Vec2::new(s * 0.8, 0.0), c + Vec2::new(-s * 0.6, s)], col);
+    }
+}
+
+fn tri(p: &egui::Painter, pts: [Pos2; 3], c: Color32) {
+    p.add(egui::Shape::convex_polygon(pts.to_vec(), c, Stroke::NONE));
+}
+
+fn draw_glyph(p: &egui::Painter, c: Pos2, g: Glyph, col: Color32) {
+    let s = 6.0;
+    match g {
+        Glyph::Play => tri(p, [c + Vec2::new(-s * 0.7, -s), c + Vec2::new(s, 0.0), c + Vec2::new(-s * 0.7, s)], col),
+        Glyph::Pause => {
+            p.rect_filled(Rect::from_center_size(c + Vec2::new(-3.0, 0.0), Vec2::new(3.5, 2.0 * s)), CornerRadius::ZERO, col);
+            p.rect_filled(Rect::from_center_size(c + Vec2::new(3.0, 0.0), Vec2::new(3.5, 2.0 * s)), CornerRadius::ZERO, col);
+        }
+        Glyph::Stop => {
+            p.rect_filled(Rect::from_center_size(c, Vec2::splat(1.7 * s)), CornerRadius::same(1), col);
+        }
+        Glyph::Next => {
+            tri(p, [c + Vec2::new(-s, -s * 0.8), c + Vec2::new(s * 0.4, 0.0), c + Vec2::new(-s, s * 0.8)], col);
+            p.rect_filled(Rect::from_min_max(c + Vec2::new(s * 0.5, -s * 0.8), c + Vec2::new(s * 0.9, s * 0.8)), CornerRadius::ZERO, col);
+        }
+        Glyph::Prev => {
+            tri(p, [c + Vec2::new(s, -s * 0.8), c + Vec2::new(-s * 0.4, 0.0), c + Vec2::new(s, s * 0.8)], col);
+            p.rect_filled(Rect::from_min_max(c + Vec2::new(-s * 0.9, -s * 0.8), c + Vec2::new(-s * 0.5, s * 0.8)), CornerRadius::ZERO, col);
+        }
+        Glyph::Eject => {
+            tri(p, [c + Vec2::new(-s, s * 0.2), c + Vec2::new(0.0, -s), c + Vec2::new(s, s * 0.2)], col);
+            p.rect_filled(Rect::from_min_max(c + Vec2::new(-s, s * 0.5), c + Vec2::new(s, s * 0.9)), CornerRadius::ZERO, col);
+        }
+    }
+}
+
+/// An original MiniDisc-style cartridge icon: rounded square, shutter, hub.
+fn draw_disc_icon(p: &egui::Painter, r: Rect, accent: Color32) {
+    let s = r.width().min(r.height());
+    let rect = Rect::from_center_size(r.center(), Vec2::splat(s * 0.92));
+    let rad = (s * 0.12) as u8;
+    p.rect_filled(rect, CornerRadius::same(rad), Color32::from_rgb(0x26, 0x2d, 0x37));
+    p.rect_stroke(rect, CornerRadius::same(rad), Stroke::new((s * 0.04).max(1.0), accent), StrokeKind::Inside);
+    // Shutter across the upper part.
+    let sh = Rect::from_min_max(
+        Pos2::new(rect.left() + s * 0.18, rect.top() + s * 0.10),
+        Pos2::new(rect.right() - s * 0.30, rect.top() + s * 0.48),
+    );
+    p.rect_filled(sh, CornerRadius::same((s * 0.04) as u8), Color32::from_rgb(0x55, 0x60, 0x6e));
+    // Hub.
+    p.circle_filled(Pos2::new(rect.center().x, rect.top() + s * 0.66), s * 0.13, accent);
+    p.circle_filled(Pos2::new(rect.center().x, rect.top() + s * 0.66), s * 0.05, Color32::from_rgb(0x26, 0x2d, 0x37));
+    // Label notch.
+    let lab = Rect::from_min_max(
+        Pos2::new(rect.right() - s * 0.24, rect.top() + s * 0.12),
+        Pos2::new(rect.right() - s * 0.10, rect.top() + s * 0.20),
+    );
+    p.rect_filled(lab, CornerRadius::ZERO, accent.gamma_multiply(0.7));
+}
+
+/// A disc turning under the recording head, for the "recording" banner.
+fn draw_spinning_disc(p: &egui::Painter, r: Rect, angle: f32, t: f32) {
+    let c = r.center();
+    let rad = r.width().min(r.height()) * 0.48;
+    p.circle_filled(c, rad, Color32::from_rgb(0x1b, 0x20, 0x27));
+    p.circle_stroke(c, rad, Stroke::new(1.5, AMBER.gamma_multiply(0.8)));
+    for k in [0.82, 0.66, 0.5] {
+        p.circle_stroke(c, rad * k, Stroke::new(1.0, Color32::from_rgb(0x2c, 0x34, 0x3f)));
+    }
+    // Two bright sweeps that turn with the disc.
+    for half in [0.0, std::f32::consts::PI] {
+        let pts: Vec<Pos2> = (0..=14)
+            .map(|k| {
+                let a = angle + half + k as f32 * 0.08;
+                c + Vec2::new(a.cos(), a.sin()) * rad * 0.74
+            })
+            .collect();
+        p.add(egui::Shape::line(pts, Stroke::new(3.0, AMBER.gamma_multiply(0.85))));
+    }
+    p.circle_filled(c, rad * 0.24, AMBER);
+    p.circle_filled(c, rad * 0.09, Color32::from_rgb(0x1b, 0x20, 0x27));
+    // The recording head, glowing as it writes.
+    let head = c + Vec2::new(rad * 0.62, -rad * 0.62);
+    p.circle_filled(head, rad * 0.16, RED.gamma_multiply(0.45 + 0.4 * (0.5 + 0.5 * (t * 6.0).sin())));
+    p.circle_stroke(head, rad * 0.16, Stroke::new(1.0, Color32::from_rgb(0x55, 0x60, 0x6e)));
+}
+
+/// A progress bar with a light sweeping across the filled part.
+fn draw_moving_bar(p: &egui::Painter, r: Rect, frac: f32, t: f32) {
+    p.rect_filled(r, CornerRadius::same(4), PANEL2);
+    let fill = Rect::from_min_size(r.min, Vec2::new(r.width() * frac.clamp(0.0, 1.0), r.height()));
+    p.rect_filled(fill, CornerRadius::same(4), AMBER.gamma_multiply(0.8));
+    // The shine runs across the whole bar so it moves even before progress starts.
+    let w = 60.0;
+    let x = r.left() - w + ((t * 0.6).fract()) * (r.width() + w);
+    let shine = Rect::from_min_max(Pos2::new(x.max(r.left()), r.top()), Pos2::new((x + w).min(r.right()), r.bottom()));
+    if shine.width() > 0.0 {
+        p.rect_filled(shine, CornerRadius::same(4), Color32::from_rgba_unmultiplied(255, 255, 255, 38));
+    }
+    p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, LINE), StrokeKind::Inside);
+}
+
+fn header_row(ui: &mut egui::Ui, names: &[&str], cols: &[f32]) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(3), PANEL2);
+    let mut x = rect.left() + 8.0;
+    for (n, c) in names.iter().zip(cols) {
+        p.text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, n.to_uppercase(), FontId::proportional(10.5), DIM);
+        x += c * w;
+    }
+}
+
+/// One table row; `main` is the column drawn brighter (the title).
+/// A line of the log at the bottom of the window.
+struct LogEntry {
+    at: chrono::DateTime<chrono::Local>,
+    err: bool,
+    /// What it's about: a recorder's name, or "Disc Harbor" for the app.
+    source: String,
+    text: String,
+}
+
+impl LogEntry {
+    /// "14:02:31  ERROR  Sony MZ-N710  Couldn't read the disc", for copying.
+    fn line(&self) -> String {
+        format!("{}  {:<5}  {}  {}", self.at.format("%Y-%m-%d %H:%M:%S"), if self.err { "ERROR" } else { "INFO" }, self.source, self.text)
+    }
+}
+
+/// A track of the recording under way, for the disc's track list.
+struct SessionRow {
+    id: u64,
+    title: String,
+    secs: f64,
+    mode: &'static str,
+    state: JobState,
+    himd: bool,
+}
+
+/// The session's tracks under the disc's own, numbered on from them:
+/// recorded ones in full colour, the one being recorded with its progress
+/// behind it, waiting ones dimmed. `status_col` is the column that says which.
+/// Returns the track to cancel, if its x was clicked.
+fn session_section(ui: &mut egui::Ui, rows: &[SessionRow], first: usize, cols: &[f32], status_col: usize) -> Option<u64> {
+    if rows.is_empty() {
+        return None;
+    }
+    let mut cancel = None;
+    ui.add_space(2.0);
+    ui.label(RichText::new("This recording session").size(12.0).strong().color(AMBER));
+    // Cancelled and failed tracks aren't numbered: they won't be on the disc.
+    let mut number = first;
+    for (k, r) in rows.iter().enumerate() {
+        let (status, color, frac) = match &r.state {
+            JobState::Done => ("recorded".to_string(), GREEN, None),
+            JobState::Stage(s, _) if s == HIMD_WRITTEN => ("written - kept at the end".to_string(), GREEN, None),
+            JobState::Stage(s, _) if s == HIMD_QUEUED => ("waiting".to_string(), DIM, None),
+            JobState::Stage(s, f) => (format!("{} {:.0}%", s.to_lowercase(), f * 100.0), AMBER, Some(*f)),
+            JobState::Cancelling(_) => ("cancelling".to_string(), RED, None),
+            JobState::Cancelled => ("cancelled".to_string(), DIM, None),
+            JobState::Failed(_) => ("failed".to_string(), RED, None),
+            JobState::Waiting => ("waiting".to_string(), DIM, None),
+        };
+        let on_disc = !matches!(r.state, JobState::Cancelled | JobState::Failed(_));
+        if on_disc {
+            number += 1;
+        }
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::hover());
+        if let JobState::Failed(e) = &r.state {
+            resp.on_hover_text(e.as_str());
+        }
+        // The x that cancels this track (waiting or being recorded).
+        let can = matches!(r.state, JobState::Waiting | JobState::Stage(..)) && !matches!(&r.state, JobState::Stage(s, _) if s == HIMD_WRITTEN);
+        let x_rect = Rect::from_center_size(Pos2::new(rect.right() - 14.0, rect.center().y), Vec2::splat(18.0));
+        let x_resp = can.then(|| ui.interact(x_rect, ui.scope_id().with(("cancel-track", r.id)), Sense::click()));
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::ZERO, if k % 2 == 1 { ROW_ALT } else { BG });
+        if let Some(f) = frac {
+            p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(w * f.clamp(0.0, 1.0), rect.height())), CornerRadius::ZERO, AMBER.gamma_multiply(0.12));
+        }
+        p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), CornerRadius::ZERO, color);
+        let title_col = if color == DIM { DIM } else { TEXT };
+        if let Some(xr) = x_resp {
+            let hot = xr.hovered();
+            if hot {
+                p.rect_filled(x_rect, CornerRadius::same(3), Color32::from_rgb(0x3a, 0x24, 0x28));
+            }
+            let c = x_rect.center();
+            let s = 4.0;
+            let col = if hot { RED } else { DIM };
+            p.line_segment([c + Vec2::new(-s, -s), c + Vec2::new(s, s)], Stroke::new(1.6, col));
+            p.line_segment([c + Vec2::new(-s, s), c + Vec2::new(s, -s)], Stroke::new(1.6, col));
+            let tip = match (&r.state, r.himd) {
+                (JobState::Waiting, _) => "Don't record this track",
+                (JobState::Stage(s, _), _) if s == HIMD_QUEUED => "Don't record this track",
+                (_, true) => "Stop writing this track; what was written so far is removed",
+                _ => "Stop this track. The recorder can't stop part-way, so it finishes and is then removed from the disc",
+            };
+            if xr.on_hover_text(tip).clicked() {
+                cancel = Some(r.id);
+            }
+        }
+        let mut x = rect.left() + 8.0;
+        for (i, c) in cols.iter().enumerate() {
+            let cw = c * w;
+            let (text, col) = match i {
+                0 => (if on_disc { format!("{:02}", number) } else { "-".into() }, DIM),
+                1 => (r.title.clone(), title_col),
+                _ if i == status_col => (status.clone(), color),
+                _ if i == cols.len() - 2 => (fmt_time(r.secs), DIM),
+                _ if i == cols.len() - 1 => (r.mode.to_string(), DIM),
+                _ => (String::new(), DIM),
+            };
+            let clip = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new((x + cw - 8.0).min(rect.right() - 28.0), rect.bottom()));
+            p.with_clip_rect(clip).text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), col);
+            x += cw;
+        }
+    }
+    cancel
+}
+
+fn table_row(ui: &mut egui::Ui, cells: &[String], cols: &[f32], selected: bool, alt: bool, accent: Option<Color32>, main: usize) -> egui::Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click_and_drag());
+    let p = ui.painter();
+    let bg = if selected {
+        ACCENT_DIM
+    } else if resp.hovered() {
+        Color32::from_rgb(0x24, 0x2b, 0x35)
+    } else if alt {
+        ROW_ALT
+    } else {
+        BG
+    };
+    p.rect_filled(rect, CornerRadius::ZERO, bg);
+    if let Some(a) = accent {
+        p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), CornerRadius::ZERO, a);
+    }
+    let mut x = rect.left() + 8.0;
+    for (i, (cell, c)) in cells.iter().zip(cols).enumerate() {
+        let cw = c * w;
+        let clip = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new((x + cw - 8.0).min(rect.right()), rect.bottom()));
+        let color = if selected {
+            Color32::WHITE
+        } else if i == main {
+            if accent.is_some() { GREEN } else { TEXT }
+        } else {
+            DIM
+        };
+        p.with_clip_rect(clip).text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, cell, FontId::proportional(13.0), color);
+        x += cw;
+    }
+    resp
+}
+
+/// `pulse` (the clock, while recording) makes the part being recorded throb.
+/// `pending` and `selected` are disc space in SP seconds (the bar); the
+/// labels are in the chosen record mode's playing time.
+fn capacity_bar(ui: &mut egui::Ui, disc: &DiscInfo, pending: f64, selected: f64, mode: RecMode, pulse: Option<f32>) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 16.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(4), PANEL2);
+    let total = disc.total_secs.max(1.0);
+    let used = (disc.used_secs / total).clamp(0.0, 1.0) as f32;
+    let pend = (pending / total).clamp(0.0, 1.0 - used as f64) as f32;
+    let sel = (selected / total).clamp(0.0, (1.0 - used - pend) as f64) as f32;
+    let seg = |from: f32, len: f32, c: Color32| {
+        if len > 0.0 {
+            let r = Rect::from_min_size(Pos2::new(rect.left() + from * w, rect.top()), Vec2::new(len * w, rect.height()));
+            p.rect_filled(r, CornerRadius::same(4), c);
+        }
+    };
+    seg(0.0, used, ACCENT);
+    match pulse {
+        Some(t) => seg(used, pend, AMBER.gamma_multiply(0.65 + 0.35 * (t * 4.0).sin())),
+        None => seg(used, pend, AMBER),
+    }
+    seg(used + pend, sel, AMBER.gamma_multiply(0.45));
+    p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, LINE), StrokeKind::Inside);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("Used {}", fmt_time(disc.used_secs))).size(12.0).color(ACCENT));
+        if pending > 0.0 {
+            ui.label(RichText::new(format!("Recording {}", fmt_time(pending / mode.disc_factor()))).size(12.0).color(AMBER));
+        }
+        // Times in the chosen mode: LP2 fits twice as much music in the same space.
+        let f = mode.disc_factor();
+        let m = mode.short();
+        let free = (disc.left_secs - pending).max(0.0) / f;
+        if selected > 0.0 {
+            ui.label(RichText::new(format!("Selected {}", fmt_time(selected / f))).size(12.0).color(AMBER.gamma_multiply(0.8)));
+        }
+        ui.label(RichText::new(format!("Free {} in {m}", fmt_time(free))).size(12.0).color(DIM));
+        if selected > 0.0 {
+            let after = (disc.left_secs - pending - selected) / f;
+            if after >= 0.0 {
+                ui.label(RichText::new(format!("· {} left after these", fmt_time(after))).size(12.0).color(GREEN));
+            } else {
+                ui.label(RichText::new(format!("· {} too much", fmt_time(-after))).size(12.0).color(RED));
+            }
+        }
+        // The other modes on the right if there's room, else left out (it's only a hint).
+        let others: Vec<String> = [RecMode::Sp, RecMode::Lp2, RecMode::Lp4]
+            .into_iter()
+            .filter(|o| *o != mode)
+            .map(|o| format!("{} in {}", fmt_time((disc.left_secs - pending).max(0.0) / o.disc_factor()), o.short()))
+            .collect();
+        let lp = RichText::new(format!("or {}", others.join(" / "))).size(12.0).color(DIM);
+        let need = ui.fonts_mut(|f| f.layout_no_wrap(lp.text().to_string(), FontId::proportional(12.0), DIM).size().x);
+        if ui.available_width() > need + 8.0 {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(lp);
+            });
+        }
+    });
+}
