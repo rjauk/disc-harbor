@@ -9,7 +9,8 @@ Windows · macOS · Linux</p>
 <p align="center">
   <a href="https://github.com/rjauk/disc-harbor/releases/latest"><b>⬇ Download the latest release</b></a> ·
   <a href="#getting-started">Getting started</a> ·
-  <a href="#reporting-bugs-and-asking-for-features">Report a bug or ask for a feature</a>
+  <a href="#reporting-bugs-and-asking-for-features">Report a bug or ask for a feature</a> ·
+  <a href="https://buymeacoffee.com/rjauk">☕ Buy me a coffee</a>
 </p>
 
 > [!WARNING]
@@ -128,3 +129,9 @@ Disc Harbor is free software under the **GNU General Public License, version 3 o
 It's built with many open-source libraries, each under its own licence. They're listed, with their licence texts, in [licenses/THIRD-PARTY-LICENSES.txt](licenses/THIRD-PARTY-LICENSES.txt), included in every download. The Windows version carries the [atracdenc](https://github.com/dcherednik/atracdenc) encoder (LGPL-2.1); its source is attached to every release. Hi-MD support builds on [himd-js](https://github.com/asivery/himd-js) and the linux-minidisc project, and Net MD on the [minidisc](https://github.com/G2-Games/minidisc-rs) library, both of which build on [netmd-js](https://github.com/cybercase/netmd-js) and Web MiniDisc. See [LICENSES.md](LICENSES.md) for the details.
 
 MiniDisc, Net MD, Hi-MD, ATRAC and Walkman are trademarks of Sony. Disc Harbor is an independent project and is not made or endorsed by Sony. Album details come from [MusicBrainz](https://musicbrainz.org) and covers from the [Cover Art Archive](https://coverartarchive.org).
+
+## Support the project
+
+Disc Harbor is made in spare time and is free for everyone. If you like what I do and it's brought your MiniDiscs back to life, please consider **[buying me a coffee](https://buymeacoffee.com/rjauk)** ☕. It's entirely optional, it doesn't come with support, and it's very much appreciated.
+
+<p align="center"><a href="https://buymeacoffee.com/rjauk"><b>☕ Buy me a coffee</b></a></p>
