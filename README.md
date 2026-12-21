@@ -132,6 +132,6 @@ MiniDisc, Net MD, Hi-MD, ATRAC and Walkman are trademarks of Sony. Disc Harbor i
 
 ## Support the project
 
-Disc Harbor is made in spare time and is free for everyone. If you like what I do and it's brought your MiniDiscs back to life, please consider **[buying me a coffee](https://buymeacoffee.com/rjauk)** ☕. It's entirely optional, it doesn't come with support, and it's very much appreciated.
+Disc Harbor is made in spare time and is free for everyone. If you like what I do and it's brought your MiniDiscs back to life, please consider **[buying me a coffee](https://buymeacoffee.com/rjauk)** ☕. It's entirely optional, but it's very much appreciated.
 
 <p align="center"><a href="https://buymeacoffee.com/rjauk"><b>☕ Buy me a coffee</b></a></p>
