@@ -1,0 +1,62 @@
+name: Something isn't working
+description: Report a bug in Disc Harbor.
+title: "Bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Disc Harbor is free **beta** software made in spare time and comes with **no support**, so there's no promise of a reply or a fix, but clear reports are read and help everyone.
+        Please search the [existing issues](https://github.com/rjauk/disc-harbor/issues?q=is%3Aissue) first, and don't include anything private (e-mail addresses, keys, personal file paths you'd rather not share).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+      placeholder: "I selected 3 tracks and pressed Send. I expected them on the disc, but..."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be made to happen again?
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: Disc Harbor version
+      description: From the download's name or the release page, e.g. 0.1.0.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Computer
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Linux
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: recorder
+    attributes:
+      label: MiniDisc recorder (if one was involved)
+      placeholder: "e.g. Sony MZ-N710 (Net MD), Sony MZ-NH700 in Hi-MD mode"
+  - type: textarea
+    id: log
+    attributes:
+      label: The log
+      description: Disc Harbor's Log panel (bottom of the window) has a Copy button. Paste what it shows around the problem.
+      render: text
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Screenshots
+      description: Drag pictures in here if they help.

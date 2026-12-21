@@ -101,6 +101,10 @@ jobs:
         with:
           path: downloads
           merge-multiple: true
+      # The Windows download carries atracdenc (LGPL-2.1): its source goes
+      # next to it, from its author's release of the same version.
+      - name: atracdenc's source code
+        run: curl -fsSL -o downloads/atracdenc-0.2.3-source.tar.xz https://github.com/dcherednik/atracdenc/releases/download/0.2.3/atracdenc-0.2.3.tar.xz
       - name: Checksums
         run: cd downloads && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3

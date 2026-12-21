@@ -139,6 +139,7 @@ pub fn encode_file(path: &Path, kind: AtracKind, custom: &str) -> Result<Vec<u8>
 }
 
 /// Raw frames from an encoder run, with what the OMA header says about them.
+#[cfg_attr(not(feature = "himd-write"), allow(dead_code))]
 pub struct Encoded {
     /// 0 = ATRAC3, 1 = ATRAC3plus.
     pub codec: u8,
@@ -151,6 +152,7 @@ pub struct Encoded {
 
 /// Encode CD-quality samples with any of atracdenc's codecs ("atrac3",
 /// "atrac3_lp4", "atrac3plus") and return the frames from its OMA file.
+#[cfg_attr(not(feature = "himd-write"), allow(dead_code))]
 pub fn encode_pcm_codec(pcm: &[i16], codec: &str, custom: &str) -> Result<Encoded, String> {
     let src = resolve(custom).ok_or("This needs the atracdenc encoder. Install it or choose its program in Settings.")?;
     let exe = program(&src)?;
@@ -171,6 +173,7 @@ pub fn encode_pcm_codec(pcm: &[i16], codec: &str, custom: &str) -> Result<Encode
 }
 
 /// Split an OMA file (96-byte "EA3" header, then frames).
+#[cfg_attr(not(feature = "himd-write"), allow(dead_code))]
 pub fn parse_oma(b: &[u8]) -> Option<Encoded> {
     if b.len() < 96 || &b[0..3] != b"EA3" {
         return None;

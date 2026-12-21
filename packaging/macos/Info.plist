@@ -29,6 +29,6 @@
     <key>NSMicrophoneUsageDescription</key>
     <string>Disc Harbor records records and tapes from your sound input, and only when you press Record.</string>
     <key>NSHumanReadableCopyright</key>
-    <string>Free software under the GNU General Public License, version 2 or later.</string>
+    <string>Free software under the GNU General Public License, version 3 or later.</string>
 </dict>
 </plist>

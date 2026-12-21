@@ -2731,13 +2731,15 @@ impl App {
         ui.add(egui::Label::new(RichText::new(self.himd_mode.note()).size(11.0).color(DIM)).wrap());
         ui.add_space(12.0);
         let n = self.lib_sel.len();
-        let can = cfg!(target_os = "windows") && !self.dev.himd_busy;
+        let can = crate::himd_write::AVAILABLE && cfg!(target_os = "windows") && !self.dev.himd_busy;
         let enabled = n > 0 && can;
         let btn = egui::Button::new(RichText::new("Send  >>").size(16.0).strong().color(if enabled { BG } else { DIM }))
             .fill(if enabled { AMBER } else { PANEL2 })
             .min_size(Vec2::new(128.0, 44.0))
             .corner_radius(CornerRadius::same(6));
-        let tip = if !cfg!(target_os = "windows") {
+        let tip = if !crate::himd_write::AVAILABLE {
+            "Writing to Hi-MD discs isn't part of this version of Disc Harbor (its code has a different licence). Viewing Hi-MD discs works."
+        } else if !cfg!(target_os = "windows") {
             "Recording to Hi-MD discs only works on Windows for now"
         } else if self.dev.himd_busy {
             "Wait for the current transfer to finish"

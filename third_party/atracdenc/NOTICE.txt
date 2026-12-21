@@ -11,3 +11,8 @@ Disc Harbor carries this program unmodified inside its own program file and
 writes it out next to the app's data the first time LP2/LP4 is used. It runs
 as a separate program; Disc Harbor is not linked with it. You may replace it
 with your own build (Settings > Long play > encoder program).
+
+Source code: the complete source of this exact version is
+atracdenc-0.2.3.tar.xz, attached to every Disc Harbor release on GitHub
+(next to the downloads) and published by its author at
+https://github.com/dcherednik/atracdenc/releases/tag/0.2.3

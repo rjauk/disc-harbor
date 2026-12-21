@@ -22,6 +22,9 @@ use crate::himd_crypto as crypto;
 use crate::himd_scsi::{Drive, ScsiError};
 
 const BLOCK_SIZE: usize = 0x4000;
+/// Hi-MD writing is part of this build.
+pub const AVAILABLE: bool = true;
+
 const AUDIO_SIZE: usize = 0x3fc0;
 const INDEX_SIZE: usize = 0x50000;
 const MACS_SIZE: usize = 32000;

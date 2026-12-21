@@ -1,7 +1,7 @@
 # Giving out Disc Harbor: Windows, Mac and Linux
 
 Disc Harbor is built for each system on that system. This computer can
-build the Windows version (double-click **Make package.cmd**). The Mac and
+build the Windows version (double-click **packaging/Make package.cmd**). The Mac and
 Linux versions are built by **GitHub Actions**, GitHub's free build
 service, which builds all three every time you upload a change and, when
 you mark a new version, makes a download page with all three files.
@@ -43,7 +43,7 @@ Then say whether the project should be **private** or **public**, and what
 to call it (e.g. `disc-harbor`).
 
 You can also upload yourself without GitHub Desktop: double-click
-**Publish to GitHub.cmd** in the app folder. The first time it creates the
+**Publish to GitHub.cmd** in the packaging folder. The first time it creates the
 private project `disc-harbor` and uploads everything; after that it sends
 the saved changes (and version tags). It then opens the builds page.
 
@@ -79,7 +79,7 @@ the saved changes (and version tags). It then opens the builds page.
 
 ## Building by hand
 
-- Windows: double-click `Make package.cmd` (or run `packaging\package.ps1`).
+- Windows: double-click `packaging/Make package.cmd` (or run `packaging\package.ps1`).
 - Linux: `bash packaging/package-linux.sh` (needs Rust, `build-essential`,
   `pkg-config` and `libasound2-dev`).
 - Mac: `bash packaging/package-macos.sh` (needs Rust and Xcode's command
@@ -92,5 +92,15 @@ Everything ends up in the `dist` folder.
 LP2/LP4's encoder is built in on Windows only; on a Mac or Linux the
 person installs atracdenc themselves (the Read me says how). Recording
 another app's sound, the USB driver set-up, installing from inside the
-app, and writing to Hi-MD discs are Windows-only. Everything else is the
-same everywhere.
+and installing from inside the app are Windows-only. Everything else is
+the same everywhere.
+
+## Hi-MD writing is left out of the downloads
+
+The Hi-MD writing code is ported from himd-js, which is GPL-2.0-only. That
+can't legally be combined with some libraries the app needs (Apache-2.0
+and GPL-3.0 ones), so every package script builds with
+`--no-default-features`, which swaps it for a stand-in (`src/himd_off.rs`):
+Hi-MD discs can be viewed, not written. For your own computers
+only, `packagingpackage.ps1 -WithHimdWrite` (or a plain `cargo build
+--release`) includes it. See `LICENSES.md`.

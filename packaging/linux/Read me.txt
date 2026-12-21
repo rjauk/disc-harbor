@@ -37,4 +37,5 @@ Run ./uninstall.sh from the unpacked folder. Your music is never touched.
 Licences
 --------
 Disc Harbor is free software under the GNU General Public License, version
-2 or later. See the licences folder for the parts it includes.
+3 or later, and comes with no warranty. The licences folder has the licences
+of everything it includes. Source code: https://github.com/rjauk/disc-harbor

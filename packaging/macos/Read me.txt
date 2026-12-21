@@ -39,4 +39,7 @@ Drag Disc Harbor from Applications to the Bin. Your music is never touched.
 Licences
 --------
 Disc Harbor is free software under the GNU General Public License, version
-2 or later.
+3 or later, and comes with no warranty. The licences of everything it
+includes are inside the app (Disc Harbor.app > Show Package Contents >
+Contents > Resources > Licences). Source code:
+https://github.com/rjauk/disc-harbor

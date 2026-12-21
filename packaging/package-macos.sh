@@ -16,8 +16,8 @@ version="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
 echo "Building Disc Harbor $version for macOS (Apple silicon and Intel)..."
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 export MACOSX_DEPLOYMENT_TARGET=11.0
-cargo build --release --locked --target aarch64-apple-darwin
-cargo build --release --locked --target x86_64-apple-darwin
+cargo build --release --locked --no-default-features --target aarch64-apple-darwin
+cargo build --release --locked --no-default-features --target x86_64-apple-darwin
 
 bundle="dist/macos/Disc Harbor.app"
 rm -rf dist/macos "dist/DiscHarbor-$version-macos.dmg"
@@ -34,8 +34,8 @@ rm -rf dist/macos/icon
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$bundle/Contents/Info.plist"
 printf 'APPL????' > "$bundle/Contents/PkgInfo"
 mkdir -p "$bundle/Contents/Resources/Licences"
-cp third_party/atracdenc/LICENSE "$bundle/Contents/Resources/Licences/atracdenc-LICENSE"
-cp vendor/minidisc/LICENSE-MIT "$bundle/Contents/Resources/Licences/minidisc-LICENSE-MIT"
+cp LICENSE "$bundle/Contents/Resources/Licences/Disc Harbor - GPL-3.0.txt"
+cp licenses/THIRD-PARTY-LICENSES.txt "$bundle/Contents/Resources/Licences/"
 
 identity="${MACOS_SIGN_IDENTITY:--}"
 codesign --force --deep --options runtime --entitlements packaging/macos/entitlements.plist --sign "$identity" "$bundle"

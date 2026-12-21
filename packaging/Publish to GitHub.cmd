@@ -3,7 +3,7 @@ rem Double-click to upload Disc Harbor to your GitHub project "disc-harbor".
 rem The first time it creates the project (private), then it sends the
 rem saved changes. GitHub then builds the Windows, Mac and Linux versions:
 rem watch them on the project's Actions page (this script opens it).
-cd /d "%~dp0"
+cd /d "%~dp0.."
 where gh >nul 2>nul || (echo The GitHub command-line tool "gh" isn't installed: https://cli.github.com & pause & exit /b 1)
 gh auth status >nul 2>nul || (echo Not signed in to GitHub yet. Run:  gh auth login & pause & exit /b 1)
 git remote get-url origin >nul 2>nul

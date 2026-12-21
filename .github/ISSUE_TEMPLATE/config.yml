@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Getting started and questions
+    url: https://github.com/rjauk/disc-harbor#getting-started
+    about: How to install Disc Harbor and connect a recorder. There's no support service, but the README covers the basics.

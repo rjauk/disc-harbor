@@ -27,6 +27,10 @@ The first time a Net MD recorder is plugged in, Disc Harbor offers a
 "Set up USB driver" button. It attaches the "WinUSB" driver that comes with
 Windows (choose Yes when Windows asks). This is needed once per computer.
 
+Hi-MD discs (on a Hi-MD recorder in Hi-MD mode) can be viewed.
+Writing to them isn't part of this download: that code has a licence that
+can't be shared together with the rest of the app.
+
 Your music and settings
 -----------------------
 Settings and the saved list of your music are kept per computer, in
@@ -43,5 +47,6 @@ touched. You're asked whether to keep the settings and saved list.
 Licences
 --------
 Disc Harbor is free software under the GNU General Public License, version
-2 or later. It carries atracdenc (LGPL 2.1) for LP2/LP4; see the Licences
-folder.
+3 or later, and comes with no warranty. It carries atracdenc (LGPL 2.1) for
+LP2/LP4. The Licences folder has all the licences, including those of the
+libraries it is built with. Source code: https://github.com/rjauk/disc-harbor

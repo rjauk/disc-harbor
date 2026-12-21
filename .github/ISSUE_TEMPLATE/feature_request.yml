@@ -1,0 +1,27 @@
+name: An idea or feature request
+description: Suggest something Disc Harbor could do, or do better.
+title: "Idea: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas are welcome. Disc Harbor is free **beta** software made in spare time, so there's no promise any idea will be built, but every one is read. Please check the [existing issues](https://github.com/rjauk/disc-harbor/issues?q=is%3Aissue) first: if someone has asked already, add a 👍 to theirs instead.
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do?
+      description: Describe what you're trying to do and what gets in the way, rather than only the solution.
+      placeholder: "I record a lot of tapes, and I'd like to..."
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could Disc Harbor help?
+      description: How you imagine it working, if you have an idea.
+  - type: input
+    id: recorder
+    attributes:
+      label: MiniDisc recorder (if it's about one)
+      placeholder: "e.g. Sony MZ-RH1"

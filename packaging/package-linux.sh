@@ -5,6 +5,7 @@
 # the USB permission rules for MiniDisc recorders, Read me and licences.
 # Needs: Rust, a C compiler, pkg-config and the ALSA headers
 # (Debian/Ubuntu: sudo apt install build-essential pkg-config libasound2-dev).
+# Built without Hi-MD writing (GPL-2.0-only code, see LICENSES.md).
 set -euo pipefail
 app="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$app"
@@ -12,12 +13,12 @@ cd "$app"
 version="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
 arch="$(uname -m)"
 echo "Building Disc Harbor $version for Linux ($arch)..."
-cargo build --release --locked
+cargo build --release --locked --no-default-features
 
 name="disc-harbor-$version-linux-$arch"
 out="dist/$name"
 rm -rf "$out" "dist/$name.tar.gz"
-mkdir -p "$out/licences/atracdenc" "$out/licences/minidisc" "$out/licences/himd-js"
+mkdir -p "$out/licences/atracdenc"
 
 cp target/release/disc-harbor "$out/disc-harbor"
 strip "$out/disc-harbor" 2>/dev/null || true
@@ -28,9 +29,9 @@ cp packaging/linux/disc-harbor.desktop packaging/linux/install.sh packaging/linu
 cp packaging/60-disc-harbor.rules "$out/"
 cp "packaging/linux/Read me.txt" "$out/"
 chmod +x "$out/disc-harbor" "$out/install.sh" "$out/uninstall.sh"
+cp LICENSE "$out/licences/Disc Harbor - GPL-3.0.txt"
+cp licenses/THIRD-PARTY-LICENSES.txt "$out/licences/"
 cp third_party/atracdenc/LICENSE third_party/atracdenc/NOTICE.txt "$out/licences/atracdenc/"
-cp third_party/himd-js/* "$out/licences/himd-js/" 2>/dev/null || true
-cp vendor/minidisc/LICENSE-* "$out/licences/minidisc/"
 
 tar -C dist -czf "dist/$name.tar.gz" "$name"
 echo

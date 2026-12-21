@@ -965,6 +965,33 @@ impl Worker {
     }
 }
 
+/// ISO/IEC 9797-1 MAC algorithm 3 (the "retail MAC"): single DES in CBC
+/// mode with the key's first half, then the last block decrypted with the
+/// second half and encrypted with the first. (Zero padding.)
+fn retail_mac(message: &[u8], key: &[u8; 16]) -> [u8; 8] {
+    use des::cipher::generic_array::GenericArray;
+    use des::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
+    let first = des::Des::new_from_slice(&key[..8]).expect("an 8-byte key");
+    let second = des::Des::new_from_slice(&key[8..]).expect("an 8-byte key");
+    let mut h = GenericArray::from([0u8; 8]);
+    for block in message.chunks(8) {
+        for (x, b) in h.iter_mut().zip(block) {
+            *x ^= b;
+        }
+        first.encrypt_block(&mut h);
+    }
+    second.decrypt_block(&mut h);
+    first.encrypt_block(&mut h);
+    h.into()
+}
+
+/// Eight random bytes, for the key exchange.
+fn random8() -> [u8; 8] {
+    let mut b = [0u8; 8];
+    getrandom::getrandom(&mut b).expect("random numbers");
+    b
+}
+
 /// The open-source key block (EKB 26422642) that Net MD recorders accept,
 /// as used by the minidisc library, netmd-js and Web MiniDisc.
 const EKB_ID: i32 = 0x2642_2642;
@@ -998,14 +1025,14 @@ async fn open_session(ctx: &mut NetMDContext) -> Result<[u8; 8], String> {
     md.send_key_data(EKB_ID, EKB_CHAINS, 9, EKB_SIGNATURE)
         .await
         .map_err(|e| format!("The recorder refused the key data: {e}"))?;
-    let nonce = crate::himd_crypto::random8();
+    let nonce = random8();
     let device_nonce = md.session_key_exchange(nonce.to_vec()).await.map_err(|e| format!("The key exchange failed: {e}"))?;
     let mut both = nonce.to_vec();
     both.extend_from_slice(&device_nonce);
     if both.len() != 16 {
         return Err("The recorder's key exchange reply was unexpected".into());
     }
-    Ok(crate::himd_crypto::retail_mac(&both, &EKB_ROOT_KEY))
+    Ok(retail_mac(&both, &EKB_ROOT_KEY))
 }
 
 /// End the secure session and let the recorder go back to normal.
@@ -1418,7 +1445,7 @@ mod tests {
             b2[i] = nonces[8 + i] ^ b1[i];
         }
         t.encrypt_block(&mut b2);
-        assert_eq!(crate::himd_crypto::retail_mac(&nonces, &EKB_ROOT_KEY), <[u8; 8]>::from(b2));
+        assert_eq!(retail_mac(&nonces, &EKB_ROOT_KEY), <[u8; 8]>::from(b2));
     }
 
     fn g(t: &str, v: &[u16]) -> DiscGroup {

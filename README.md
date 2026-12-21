@@ -1,0 +1,130 @@
+<p align="center"><img src="docs/icon.png" width="96" alt="Disc Harbor icon"></p>
+
+<h1 align="center">Disc Harbor</h1>
+
+<p align="center"><b>A modern music manager for MiniDisc recorders</b><br>
+Send your music to Net MD recorders, name discs from MusicBrainz, rip CDs, record records and tapes, and tidy your music library.<br>
+Windows · macOS · Linux</p>
+
+<p align="center">
+  <a href="https://github.com/rjauk/disc-harbor/releases/latest"><b>⬇ Download the latest release</b></a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#reporting-bugs-and-asking-for-features">Report a bug or ask for a feature</a>
+</p>
+
+> [!WARNING]
+> **Disc Harbor is beta software.** It works for its author, but it hasn't been tested on many recorders or computers, and it may have bugs. It writes to your recorder's discs and can change your music files' tags and folders (the library clean-up asks first and can be undone), so **keep a backup of music you care about**.
+>
+> **It's free, and it comes with no support and no warranty.** You're welcome to use it, share it and change it (see [Licence](#licence)), and to [report problems or suggest ideas](#reporting-bugs-and-asking-for-features), but there's no promise of an answer, a fix or a new feature.
+
+![Disc Harbor: My Music on the left, the recorder's disc on the right](docs/screenshots/main.png)
+
+## Download
+
+Get the file for your computer from the **[latest release](https://github.com/rjauk/disc-harbor/releases/latest)**:
+
+| Computer | File | |
+|---|---|---|
+| Windows 10 or 11 | `DiscHarbor-<version>-windows-x64.zip` | Everything works, LP2/LP4 encoder included |
+| Mac, macOS 11 or newer (Apple silicon or Intel) | `DiscHarbor-<version>-macos.dmg` | LP2/LP4 needs atracdenc installed |
+| Linux, 64-bit (Ubuntu 22.04 or newer, and similar) | `disc-harbor-<version>-linux-x86_64.tar.gz` | LP2/LP4 needs atracdenc installed |
+
+`SHA256SUMS.txt` on the same page lets you check a download arrived intact.
+
+## What it does
+
+- **Send music to a MiniDisc** over USB (Net MD), in SP, LP2 or LP4, from MP3, FLAC, AAC/M4A, ALAC, Ogg Vorbis and WAV (and ATRAC files as they are). Rename, move, group and delete tracks, and name the disc.
+- **Name a disc from its album.** Got a disc of untitled tracks? Type the album, and Disc Harbor finds it on MusicBrainz, compares the editions with the disc's track lengths, picks the best fit (even when a song was split in two or tracks are missing), and lets you check the names before writing them.
+- **My Music**: browse your music by artist, album, cover art or as one list. Play it first, then drag it onto the disc.
+- **Rip CDs** to FLAC or WAV, named from MusicBrainz, with covers.
+- **Record records and tapes** from a line-in or USB deck, cut into tracks at the gaps (or to the album's track lengths), and named, even by their sound (AcoustID).
+- **Clean up your library**: fix garbled text and messy names, find albums and covers, merge duplicate artists, sort files into Artist \ Album folders, and tidy empty folders. Nothing changes until you press Apply, and everything can be undone.
+- **Edit tags**, one track or a whole album, with quick fixes for titles copied from file names, and mark compilations.
+- **Hi-MD discs** (Hi-MD recorders in Hi-MD mode) can be viewed. Writing to them isn't in the downloads, for licence reasons (see [LICENSES.md](LICENSES.md)).
+
+| | |
+|---|---|
+| ![Naming a disc from an album found on MusicBrainz](docs/screenshots/namer.png) | ![Clean up library: suggestions to tidy names, albums, covers and folders](docs/screenshots/cleanup.png) |
+| **Name from album**: the disc's tracks matched to the album by their lengths | **Clean up library**: tick the fixes you want, then Apply |
+| ![Ripping a CD named from MusicBrainz](docs/screenshots/rip.png) | ![Recording a record from the line-in, cut into tracks](docs/screenshots/record.png) |
+| **Rip a CD** to FLAC, named from MusicBrainz | **Line in**: record a record or tape and cut it into tracks |
+
+![Browsing My Music by cover art](docs/screenshots/covers.png)
+
+## Getting started
+
+### 1. Install it
+
+- **Windows**: unzip the download and double-click **Disc Harbor.exe**. Windows may say *"Windows protected your PC"* because the program isn't signed by a known publisher: click **More info**, then **Run anyway**. Then click **Install on this computer** (top right) to add it to the Start menu, or just keep running it from the folder.
+- **Mac**: open the `.dmg` and drag **Disc Harbor** to **Applications**. The first time, right-click (or Control-click) it in Applications and choose **Open**, then **Open** again; on newer macOS you may need **System Settings › Privacy & Security › Open Anyway**.
+- **Linux**: unpack the download (`tar -xzf disc-harbor-*.tar.gz`) and run **`./install.sh`** in the new folder. It installs Disc Harbor for you, adds it to the applications menu and offers to add the USB permission rule recorders need (it asks for your password once).
+
+Each download has a **Read me** with more detail.
+
+### 2. Add your music
+
+Open **My Music › Add › Files and Folders** and add the folder(s) your music is in. Disc Harbor reads the tags and remembers your library; press **Rescan** after adding new music. Until then it shows a few sample tracks so you can look around.
+
+### 3. Connect your recorder
+
+Plug in your MiniDisc recorder with its USB cable, switch it on and put a disc in. It appears on the right.
+
+- **Windows**: the first time, Disc Harbor offers **Set up USB driver**. It attaches the *WinUSB* driver that comes with Windows: choose **Yes** when Windows asks. This is needed once per computer, and no Sony software or drivers are needed.
+- **Mac**: nothing to set up.
+- **Linux**: the permission rule from `install.sh` does it.
+
+No recorder to hand? Press **Try demo disc** to try everything with a pretend one.
+
+### 4. Send music
+
+Select tracks (or a whole album) on the left, choose **SP** (best quality), **LP2** (2× the music) or **LP4** (4×) in the middle, and press **Send** or drag them onto the disc. The bar under the disc shows how much will fit. Rename tracks and the disc with **Rename**, or use **Name from album...** for discs recorded without titles.
+
+> LP2 and LP4 need the free *atracdenc* encoder. It's built into the Windows version. On a Mac or Linux, install it (see the Read me) and Disc Harbor finds it by itself.
+
+### Recorders
+
+Disc Harbor talks to Net MD recorders over USB, including Sony's MZ-N and MZ-NH Walkmans (MZ-N510, N710, N910, N10, NH600, NH700, NH900, NH1 and others), MZ-RH710/910/10 and MZ-RH1, Net MD decks and hi-fi systems (MDS-JB980, MDS-S500, CMT ranges), and models from Aiwa, Sharp, Panasonic and Kenwood. Copying tracks back from the disc to the computer works with the MZ-RH1 only (a limit of the recorders themselves). Hi-MD Walkmans work in Net MD mode; in Hi-MD mode their discs can be viewed.
+
+## Privacy
+
+Disc Harbor has no accounts, adverts or tracking. It only goes online to look things up when you use a feature that needs it:
+
+- **MusicBrainz** (musicbrainz.org) for album, artist and track names: it's sent the album or artist you search for, or a CD's track layout.
+- **Cover Art Archive** (coverartarchive.org) for album covers.
+- **AcoustID** (api.acoustid.org) to name recordings by their sound, only if you enter your own free AcoustID key: it's sent a fingerprint of the recorded sound.
+
+Your settings and the saved list of your music stay on your computer.
+
+## Reporting bugs and asking for features
+
+Found a bug or have an idea? Open an issue on GitHub. You need a free GitHub account.
+
+1. Check the **[existing issues](https://github.com/rjauk/disc-harbor/issues)** first: if someone has reported it already, add a 👍 or a comment to theirs.
+2. Otherwise choose **[New issue](https://github.com/rjauk/disc-harbor/issues/new/choose)** and pick:
+   - **Something isn't working**, for bugs. Say what you did, what you expected and what happened, your computer and recorder, and paste the **Log** (the panel at the bottom of the window has a **Copy** button). Screenshots help.
+   - **An idea or feature request**, for anything Disc Harbor could do or do better.
+
+Please don't include private details (e-mail addresses, keys). As above, Disc Harbor comes with no support, so there's no promise of a reply, but every report is read.
+
+## Building it yourself
+
+You need [Rust](https://rustup.rs) (stable).
+
+```sh
+git clone https://github.com/rjauk/disc-harbor.git
+cd disc-harbor
+cargo run --release --no-default-features
+```
+
+- **Linux** also needs a C compiler, `pkg-config` and the ALSA headers (Debian/Ubuntu: `sudo apt install build-essential pkg-config libasound2-dev`).
+- **Windows**: the program's icon is added when building with the GNU toolchain (`stable-x86_64-pc-windows-gnu`).
+- `--no-default-features` builds it as the downloads are, without Hi-MD writing. A plain `cargo build --release` includes Hi-MD writing, whose code is GPL-2.0-only: fine for your own use, but don't give that copy to others ([why](LICENSES.md)).
+- `cargo test` runs the tests. The scripts in [`packaging/`](packaging) make the downloads (see [DISTRIBUTING.md](packaging/DISTRIBUTING.md)), and GitHub Actions builds all three on every change.
+
+## Licence
+
+Disc Harbor is free software under the **GNU General Public License, version 3 or later** ([LICENSE](LICENSE)). It comes with **no warranty**.
+
+It's built with many open-source libraries, each under its own licence. They're listed, with their licence texts, in [licenses/THIRD-PARTY-LICENSES.txt](licenses/THIRD-PARTY-LICENSES.txt), included in every download. The Windows version carries the [atracdenc](https://github.com/dcherednik/atracdenc) encoder (LGPL-2.1); its source is attached to every release. Hi-MD support builds on [himd-js](https://github.com/asivery/himd-js) and the linux-minidisc project, and Net MD on the [minidisc](https://github.com/G2-Games/minidisc-rs) library, both of which build on [netmd-js](https://github.com/cybercase/netmd-js) and Web MiniDisc. See [LICENSES.md](LICENSES.md) for the details.
+
+MiniDisc, Net MD, Hi-MD, ATRAC and Walkman are trademarks of Sony. Disc Harbor is an independent project and is not made or endorsed by Sony. Album details come from [MusicBrainz](https://musicbrainz.org) and covers from the [Cover Art Archive](https://coverartarchive.org).

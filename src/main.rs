@@ -11,8 +11,15 @@ mod device;
 mod encoder;
 mod flacfile;
 mod himd;
+#[cfg(feature = "himd-write")]
 mod himd_crypto;
+#[cfg(feature = "himd-write")]
 mod himd_scsi;
+#[cfg(feature = "himd-write")]
+mod himd_write;
+// Without the feature (the downloads): Hi-MD writing answers "not in this build".
+#[cfg(not(feature = "himd-write"))]
+#[path = "himd_off.rs"]
 mod himd_write;
 mod icon;
 mod install;
