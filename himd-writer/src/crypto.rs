@@ -1,6 +1,6 @@
 //! The DES-based signing a Hi-MD recorder expects for ATRAC and PCM tracks.
 //!
-//! Ported from the open-source himd-js library by asivery (GPL-2.0), which
+//! Ported from the open-source himd-js library by asivery (GPL-2.0-only), which
 //! builds on the linux-minidisc project's documentation of the format.
 //! Tracks written this way are encrypted and signed the way the recorder
 //! requires, so it will accept and play them.

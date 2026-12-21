@@ -95,12 +95,14 @@ another app's sound, the USB driver set-up, installing from inside the
 and installing from inside the app are Windows-only. Everything else is
 the same everywhere.
 
-## Hi-MD writing is left out of the downloads
+## The Hi-MD writer ships alongside
 
 The Hi-MD writing code is ported from himd-js, which is GPL-2.0-only. That
 can't legally be combined with some libraries the app needs (Apache-2.0
-and GPL-3.0 ones), so every package script builds with
-`--no-default-features`, which swaps it for a stand-in (`src/himd_off.rs`):
-Hi-MD discs can be viewed, not written. For your own computers
-only, `packagingpackage.ps1 -WithHimdWrite` (or a plain `cargo build
---release`) includes it. See `LICENSES.md`.
+and GPL-3.0 ones), so it's a separate program, `disc-harbor-himd`
+(`himd-writer/`, GPL-2.0-only, MIT-licensed libraries only). Disc Harbor
+runs it and talks to it only through job and result files. Every package
+script builds both (`cargo build --release --workspace`) and puts the writer
+next to the app, with its licence in the Licences folder. If the writer is
+missing, Disc Harbor still views Hi-MD discs and says the writer is missing
+when asked to write. See `LICENSES.md`.

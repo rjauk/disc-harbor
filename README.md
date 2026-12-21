@@ -41,7 +41,7 @@ Get the file for your computer from the **[latest release](https://github.com/rj
 - **Record records and tapes** from a line-in or USB deck, cut into tracks at the gaps (or to the album's track lengths), and named, even by their sound (AcoustID).
 - **Clean up your library**: fix garbled text and messy names, find albums and covers, merge duplicate artists, sort files into Artist \ Album folders, and tidy empty folders. Nothing changes until you press Apply, and everything can be undone.
 - **Edit tags**, one track or a whole album, with quick fixes for titles copied from file names, and mark compilations.
-- **Hi-MD discs** (Hi-MD recorders in Hi-MD mode) can be viewed. Writing to them isn't in the downloads, for licence reasons (see [LICENSES.md](LICENSES.md)).
+- **Hi-MD discs** (Hi-MD recorders in Hi-MD mode): see what's on them, and on Windows write PCM, ATRAC3plus, LP2 and LP4 tracks to them, rename and erase. This is done by Disc Harbor's Hi-MD writer, a small separate program included in every download (see [LICENSES.md](LICENSES.md)). Hi-MD writing is new, so try it first with a disc whose music you have elsewhere.
 
 | | |
 |---|---|
@@ -84,7 +84,7 @@ Select tracks (or a whole album) on the left, choose **SP** (best quality), **LP
 
 ### Recorders
 
-Disc Harbor talks to Net MD recorders over USB, including Sony's MZ-N and MZ-NH Walkmans (MZ-N510, N710, N910, N10, NH600, NH700, NH900, NH1 and others), MZ-RH710/910/10 and MZ-RH1, Net MD decks and hi-fi systems (MDS-JB980, MDS-S500, CMT ranges), and models from Aiwa, Sharp, Panasonic and Kenwood. Copying tracks back from the disc to the computer works with the MZ-RH1 only (a limit of the recorders themselves). Hi-MD Walkmans work in Net MD mode; in Hi-MD mode their discs can be viewed.
+Disc Harbor talks to Net MD recorders over USB, including Sony's MZ-N and MZ-NH Walkmans (MZ-N510, N710, N910, N10, NH600, NH700, NH900, NH1 and others), MZ-RH710/910/10 and MZ-RH1, Net MD decks and hi-fi systems (MDS-JB980, MDS-S500, CMT ranges), and models from Aiwa, Sharp, Panasonic and Kenwood. Copying tracks back from the disc to the computer works with the MZ-RH1 only (a limit of the recorders themselves). Hi-MD Walkmans work in Net MD mode; in Hi-MD mode their discs show up as a drive, and Disc Harbor can view them and (on Windows) write to them. Windows asks for permission (admin) once per batch written to a Hi-MD disc.
 
 ## Privacy
 
@@ -114,19 +114,20 @@ You need [Rust](https://rustup.rs) (stable).
 ```sh
 git clone https://github.com/rjauk/disc-harbor.git
 cd disc-harbor
-cargo run --release --no-default-features
+cargo build --release
+target/release/disc-harbor
 ```
 
 - **Linux** also needs a C compiler, `pkg-config` and the ALSA headers (Debian/Ubuntu: `sudo apt install build-essential pkg-config libasound2-dev`).
 - **Windows**: the program's icon is added when building with the GNU toolchain (`stable-x86_64-pc-windows-gnu`).
-- `--no-default-features` builds it as the downloads are, without Hi-MD writing. A plain `cargo build --release` includes Hi-MD writing, whose code is GPL-2.0-only: fine for your own use, but don't give that copy to others ([why](LICENSES.md)).
+- `cargo build` makes two programs: `disc-harbor` and its Hi-MD writer `disc-harbor-himd` (from [`himd-writer/`](himd-writer), GPL-2.0-only, [why](LICENSES.md)). Keep them in the same folder.
 - `cargo test` runs the tests. The scripts in [`packaging/`](packaging) make the downloads (see [DISTRIBUTING.md](packaging/DISTRIBUTING.md)), and GitHub Actions builds all three on every change.
 
 ## Licence
 
 Disc Harbor is free software under the **GNU General Public License, version 3 or later** ([LICENSE](LICENSE)). It comes with **no warranty**.
 
-It's built with many open-source libraries, each under its own licence. They're listed, with their licence texts, in [licenses/THIRD-PARTY-LICENSES.txt](licenses/THIRD-PARTY-LICENSES.txt), included in every download. The Windows version carries the [atracdenc](https://github.com/dcherednik/atracdenc) encoder (LGPL-2.1); its source is attached to every release. Hi-MD support builds on [himd-js](https://github.com/asivery/himd-js) and the linux-minidisc project, and Net MD on the [minidisc](https://github.com/G2-Games/minidisc-rs) library, both of which build on [netmd-js](https://github.com/cybercase/netmd-js) and Web MiniDisc. See [LICENSES.md](LICENSES.md) for the details.
+It's built with many open-source libraries, each under its own licence. They're listed, with their licence texts, in [licenses/THIRD-PARTY-LICENSES.txt](licenses/THIRD-PARTY-LICENSES.txt), included in every download. The Windows version carries the [atracdenc](https://github.com/dcherednik/atracdenc) encoder (LGPL-2.1); its source is attached to every release. Hi-MD support builds on [himd-js](https://github.com/asivery/himd-js) and the linux-minidisc project; the Hi-MD writer that's ported from himd-js is a separate program in every download, `disc-harbor-himd`, under GPL-2.0-only ([`himd-writer/`](himd-writer)), and Net MD on the [minidisc](https://github.com/G2-Games/minidisc-rs) library, both of which build on [netmd-js](https://github.com/cybercase/netmd-js) and Web MiniDisc. See [LICENSES.md](LICENSES.md) for the details.
 
 MiniDisc, Net MD, Hi-MD, ATRAC and Walkman are trademarks of Sony. Disc Harbor is an independent project and is not made or endorsed by Sony. Album details come from [MusicBrainz](https://musicbrainz.org) and covers from the [Cover Art Archive](https://coverartarchive.org).
 

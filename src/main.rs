@@ -8,18 +8,11 @@ mod cd;
 mod cleanup;
 mod covers;
 mod device;
+mod eject;
 mod encoder;
 mod flacfile;
 mod himd;
-#[cfg(feature = "himd-write")]
-mod himd_crypto;
-#[cfg(feature = "himd-write")]
-mod himd_scsi;
-#[cfg(feature = "himd-write")]
-mod himd_write;
-// Without the feature (the downloads): Hi-MD writing answers "not in this build".
-#[cfg(not(feature = "himd-write"))]
-#[path = "himd_off.rs"]
+// Hi-MD writing runs in a separate program (himd-writer/); this talks to it.
 mod himd_write;
 mod icon;
 mod install;
@@ -65,12 +58,6 @@ fn main() -> eframe::Result {
                 1
             }
         });
-    }
-    // Elevated helper: write a batch of prepared tracks to a Hi-MD disc, then exit.
-    if let Some(i) = args.iter().position(|a| a == "--himd-write") {
-        let job = args.get(i + 1).cloned().unwrap_or_default();
-        let out = args.get(i + 2).cloned().unwrap_or_default();
-        std::process::exit(himd_write::helper_main(&job, &out));
     }
     let shot = args
         .iter()

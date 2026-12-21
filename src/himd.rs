@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 /// Size of a valid track index file.
 const INDEX_SIZE: usize = 0x50000;
@@ -149,11 +149,6 @@ fn hifi_dir(root: &Path) -> Option<PathBuf> {
     ["HMDHIFI", "hmdhifi"].iter().map(|n| root.join(n)).find(|p| p.is_dir())
 }
 
-/// Drives (or mounted volumes) that hold a Hi-MD disc.
-pub fn find_drives() -> Vec<PathBuf> {
-    candidates().into_iter().filter(|r| hifi_dir(r).is_some()).collect()
-}
-
 #[cfg(target_os = "windows")]
 fn candidates() -> Vec<PathBuf> {
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
@@ -215,10 +210,6 @@ fn index_file(dir: &Path) -> Result<PathBuf, String> {
         .max_by_key(|(k, _)| *k)
         .map(|(_, n)| dir.join(n));
     pick.ok_or_else(|| "This Hi-MD disc has no track list (it may be empty or not set up yet)".into())
-}
-
-fn stamp(p: &Path) -> (u64, Option<SystemTime>) {
-    std::fs::metadata(p).map(|m| (m.len(), m.modified().ok())).unwrap_or((0, None))
 }
 
 /// Read the list of tracks on the Hi-MD disc in this drive.
@@ -359,33 +350,69 @@ pub(crate) fn string(tif: &[u8], idx: u16) -> String {
 /// list is sent whenever a drive comes, goes or its track list changes.
 pub type HimdScan = Vec<Result<HimdDisc, (PathBuf, String)>>;
 
+///
+/// It keeps its hands off the discs: every few seconds it only checks which
+/// drives there are (which doesn't touch them). A drive is looked inside when
+/// it first appears (and for a minute after, while a recorder finishes
+/// mounting), and a Hi-MD disc's track list is read once, or again after a
+/// read failed. Reading a disc every few seconds would keep a Hi-MD
+/// recorder spinning it the whole time it's plugged in. Changes Disc Harbor
+/// makes itself are re-read by the app straight after.
 pub fn watch(ctx: eframe::egui::Context) -> Receiver<HimdScan> {
     let (tx, rx) = channel();
     std::thread::Builder::new()
         .name("himd-watch".into())
         .spawn(move || {
-            let mut last: Option<Vec<(PathBuf, (u64, Option<SystemTime>))>> = None;
+            let mut seen = std::collections::HashMap::new();
+            let mut last: Option<Vec<PathBuf>> = None;
+            let mut failed: Vec<PathBuf> = Vec::new();
             loop {
-                let now: Vec<(PathBuf, (u64, Option<SystemTime>))> = find_drives()
-                    .into_iter()
-                    .map(|root| {
-                        let st = hifi_dir(&root).and_then(|d| index_file(&d).ok()).map(|f| stamp(&f)).unwrap_or((0, None));
-                        (root, st)
-                    })
-                    .collect();
-                if last.as_ref() != Some(&now) {
-                    let list: HimdScan = now.iter().map(|(root, _)| open(root).map_err(|e| (root.clone(), e))).collect();
+                let drives = candidates();
+                let now = settle(&mut seen, &drives, std::time::Instant::now(), |r| hifi_dir(r).is_some());
+                if last.as_ref() != Some(&now) || !failed.is_empty() {
+                    let list: HimdScan = now.iter().map(|root| open(root).map_err(|e| (root.clone(), e))).collect();
+                    failed = list.iter().filter_map(|r| r.as_ref().err().map(|(root, _)| root.clone())).collect();
+                    let changed = last.as_ref() != Some(&now);
                     last = Some(now);
-                    if tx.send(list).is_err() {
-                        return;
+                    // A failed read is retried quietly; only news is sent.
+                    if changed || failed.is_empty() {
+                        if tx.send(list).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
                     }
-                    ctx.request_repaint();
                 }
                 std::thread::sleep(Duration::from_secs(3));
             }
         })
         .ok();
     rx
+}
+
+/// What the watcher knows about a drive: whether it holds a Hi-MD disc, and
+/// when it was first seen.
+struct Seen {
+    himd: bool,
+    since: std::time::Instant,
+}
+
+/// How long a new drive that isn't (yet) a Hi-MD disc keeps being looked at:
+/// a recorder can take a while to show its files after its drive appears.
+const SETTLING: Duration = Duration::from_secs(60);
+
+/// Update what's known about the drives present now, looking inside a drive
+/// (`is_himd`) only while it's new; gives the Hi-MD drives, sorted.
+fn settle(seen: &mut std::collections::HashMap<PathBuf, Seen>, drives: &[PathBuf], now: std::time::Instant, is_himd: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    seen.retain(|r, _| drives.contains(r));
+    for r in drives {
+        let s = seen.entry(r.clone()).or_insert(Seen { himd: false, since: now });
+        if !s.himd && now.duration_since(s.since) <= SETTLING {
+            s.himd = is_himd(r);
+        }
+    }
+    let mut out: Vec<PathBuf> = seen.iter().filter(|(_, s)| s.himd).map(|(r, _)| r.clone()).collect();
+    out.sort();
+    out
 }
 
 /// Show a drive in the system's file browser.
@@ -503,6 +530,31 @@ mod tests {
 
     #[test]
     fn looking_for_drives_works() {
-        let _ = find_drives();
+        let _ = candidates();
+    }
+
+    /// Drives are looked inside only while new, so a plugged-in Hi-MD
+    /// recorder is left alone (and can spin its disc down).
+    #[test]
+    fn leaves_known_drives_alone() {
+        let looks = std::cell::Cell::new(0);
+        let mut seen = std::collections::HashMap::new();
+        let (e, f) = (PathBuf::from("E:\\"), PathBuf::from("F:\\"));
+        let t0 = std::time::Instant::now();
+        let is_himd = |r: &Path| {
+            looks.set(looks.get() + 1);
+            r == Path::new("F:\\")
+        };
+        assert_eq!(settle(&mut seen, &[e.clone(), f.clone()], t0, is_himd), vec![f.clone()]);
+        assert_eq!(looks.get(), 2);
+        // The Hi-MD drive isn't looked at again; the other only while it's new.
+        settle(&mut seen, &[e.clone(), f.clone()], t0 + Duration::from_secs(3), is_himd);
+        assert_eq!(looks.get(), 3);
+        settle(&mut seen, &[e.clone(), f.clone()], t0 + Duration::from_secs(120), is_himd);
+        assert_eq!(looks.get(), 3, "no more looking after a minute");
+        // Unplugged: forgotten. Plugged in again: looked at once more.
+        assert!(settle(&mut seen, &[e.clone()], t0 + Duration::from_secs(130), is_himd).is_empty());
+        assert_eq!(settle(&mut seen, &[e, f.clone()], t0 + Duration::from_secs(133), is_himd), vec![f]);
+        assert_eq!(looks.get(), 4);
     }
 }

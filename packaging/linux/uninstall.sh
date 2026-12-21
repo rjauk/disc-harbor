@@ -3,6 +3,7 @@
 # saved list of your music stay in ~/.config/DiscHarbor unless you say so.
 set -euo pipefail
 rm -f "$HOME/.local/bin/disc-harbor" \
+      "$HOME/.local/bin/disc-harbor-himd" \
       "$HOME/.local/share/applications/disc-harbor.desktop" \
       "$HOME/.local/share/icons/hicolor/256x256/apps/disc-harbor.png"
 update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true

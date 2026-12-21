@@ -99,15 +99,12 @@ pub fn install(desktop: bool) -> Result<PathBuf, String> {
     let exe = installed_exe().ok_or("Couldn't find your programs folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make the folder {}: {e}", dir.display()))?;
     if !same_file(&from, &exe) {
-        // An older copy that's open can't be written over, but it can be
-        // moved aside; it's tidied away next time.
-        if exe.exists() {
-            let aside = dir.join(format!("{NAME}.old-{}.exe", crate::library::now_secs()));
-            std::fs::rename(&exe, &aside).map_err(|e| format!("Couldn't replace the installed copy: {e}"))?;
+        copy_over(&from, &exe, NAME)?;
+        // The Hi-MD writer is a separate program that goes alongside.
+        let helper = crate::himd_write::HELPER_FILE;
+        if let Some(h) = from.parent().map(|d| d.join(helper)).filter(|p| p.is_file()) {
+            copy_over(&h, &dir.join(helper), "disc-harbor-himd")?;
         }
-        let part = dir.join(format!("{NAME}.exe.part"));
-        std::fs::copy(&from, &part).map_err(|e| format!("Couldn't copy the program: {e}"))?;
-        std::fs::rename(&part, &exe).map_err(|e| format!("Couldn't copy the program: {e}"))?;
     }
     let mut links = vec![start_menu_link().ok_or("Couldn't find the Start menu")?];
     if desktop {
@@ -120,13 +117,27 @@ pub fn install(desktop: bool) -> Result<PathBuf, String> {
     Ok(exe)
 }
 
+/// Copy a program file into the install folder. An older copy that's open
+/// can't be written over, but it can be moved aside; it's tidied away next time.
+#[cfg(target_os = "windows")]
+fn copy_over(from: &Path, to: &Path, stem: &str) -> Result<(), String> {
+    let dir = to.parent().ok_or("Couldn't find the install folder")?;
+    if to.exists() {
+        let aside = dir.join(format!("{stem}.old-{}.exe", crate::library::now_secs()));
+        std::fs::rename(to, &aside).map_err(|e| format!("Couldn't replace the installed copy: {e}"))?;
+    }
+    let part = dir.join(format!("{stem}.exe.part"));
+    std::fs::copy(from, &part).map_err(|e| format!("Couldn't copy the program: {e}"))?;
+    std::fs::rename(&part, to).map_err(|e| format!("Couldn't copy the program: {e}"))
+}
+
 /// Tidy what an update left: older copies moved aside while open.
 pub fn tidy_old_copies() {
     let Some(dir) = install_dir() else { return };
     let Ok(rd) = std::fs::read_dir(&dir) else { return };
     for e in rd.flatten() {
         let n = e.file_name().to_string_lossy().to_string();
-        if n.starts_with(&format!("{NAME}.old-")) && n.ends_with(".exe") {
+        if (n.starts_with(&format!("{NAME}.old-")) || n.starts_with("disc-harbor-himd.old-")) && n.ends_with(".exe") {
             let _ = std::fs::remove_file(e.path());
         }
     }

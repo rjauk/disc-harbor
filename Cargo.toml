@@ -1,6 +1,6 @@
 [package]
 name = "disc-harbor"
-version = "0.1.0"
+version = "0.1.1"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/rjauk/disc-harbor"
 readme = "README.md"
@@ -11,12 +11,12 @@ description = "A modern music manager for MiniDisc recorders (Net MD and Hi-MD)"
 name = "disc-harbor"
 path = "src/main.rs"
 
-[features]
-# Writing to Hi-MD discs: ported from himd-js, which is GPL-2.0-only, so it
-# is left out of the programs given to other people (packaging/ builds with
-# --no-default-features). See LICENSES.md.
-default = ["himd-write"]
-himd-write = []
+# Writing to Hi-MD discs is a separate program, himd-writer/ (GPL-2.0-only,
+# because it's ported from himd-js). Disc Harbor runs it and talks to it only
+# through job and result files; see LICENSES.md. `cargo build` builds both.
+[workspace]
+members = [".", "himd-writer"]
+default-members = [".", "himd-writer"]
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }

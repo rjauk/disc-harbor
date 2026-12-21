@@ -16,15 +16,19 @@ version="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
 echo "Building Disc Harbor $version for macOS (Apple silicon and Intel)..."
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 export MACOSX_DEPLOYMENT_TARGET=11.0
-cargo build --release --locked --no-default-features --target aarch64-apple-darwin
-cargo build --release --locked --no-default-features --target x86_64-apple-darwin
+cargo build --release --locked --workspace --target aarch64-apple-darwin
+cargo build --release --locked --workspace --target x86_64-apple-darwin
 
 bundle="dist/macos/Disc Harbor.app"
 rm -rf dist/macos "dist/DiscHarbor-$version-macos.dmg"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-lipo -create -output "$bundle/Contents/MacOS/disc-harbor" \
-    target/aarch64-apple-darwin/release/disc-harbor \
-    target/x86_64-apple-darwin/release/disc-harbor
+# The app, and next to it the Hi-MD writer (a separate GPL-2.0-only program
+# the app runs; see LICENSES.md).
+for prog in disc-harbor disc-harbor-himd; do
+    lipo -create -output "$bundle/Contents/MacOS/$prog" \
+        "target/aarch64-apple-darwin/release/$prog" \
+        "target/x86_64-apple-darwin/release/$prog"
+done
 
 # The icon, drawn by the app itself.
 "$bundle/Contents/MacOS/disc-harbor" --export-icon dist/macos/icon
@@ -36,6 +40,9 @@ printf 'APPL????' > "$bundle/Contents/PkgInfo"
 mkdir -p "$bundle/Contents/Resources/Licences"
 cp LICENSE "$bundle/Contents/Resources/Licences/Disc Harbor - GPL-3.0.txt"
 cp licenses/THIRD-PARTY-LICENSES.txt "$bundle/Contents/Resources/Licences/"
+mkdir -p "$bundle/Contents/Resources/Licences/Hi-MD writer"
+cp himd-writer/LICENSE "$bundle/Contents/Resources/Licences/Hi-MD writer/disc-harbor-himd - GPL-2.0.txt"
+cp himd-writer/NOTICE.txt "$bundle/Contents/Resources/Licences/Hi-MD writer/"
 
 identity="${MACOS_SIGN_IDENTITY:--}"
 codesign --force --deep --options runtime --entitlements packaging/macos/entitlements.plist --sign "$identity" "$bundle"

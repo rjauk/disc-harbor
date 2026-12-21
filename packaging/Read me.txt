@@ -27,9 +27,12 @@ The first time a Net MD recorder is plugged in, Disc Harbor offers a
 "Set up USB driver" button. It attaches the "WinUSB" driver that comes with
 Windows (choose Yes when Windows asks). This is needed once per computer.
 
-Hi-MD discs (on a Hi-MD recorder in Hi-MD mode) can be viewed.
-Writing to them isn't part of this download: that code has a licence that
-can't be shared together with the rest of the app.
+Hi-MD discs (on a Hi-MD recorder in Hi-MD mode) show up as a drive, and
+Disc Harbor can view them and write to them. Writing is done by
+disc-harbor-himd.exe, Disc Harbor's Hi-MD writer: a small separate program
+with its own licence (GPL version 2, see the Licences folder). Keep it in
+the same folder as Disc Harbor.exe. Windows asks for permission (admin)
+once each time music is written to a Hi-MD disc.
 
 Your music and settings
 -----------------------

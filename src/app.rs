@@ -156,6 +156,9 @@ struct Dev {
     himd_ev: Option<Receiver<Ev>>,
     /// A batch is being written to the Hi-MD disc.
     himd_busy: bool,
+    /// Whether the Hi-MD disc in this drive has a change the recorder hasn't
+    /// confirmed (checked once per disc and after each Hi-MD job).
+    himd_unfinished: Option<(std::path::PathBuf, bool)>,
     /// Where in the queue the current run of transfers starts.
     batch_start: usize,
     /// When the current run of transfers started (for the time-left estimate).
@@ -191,6 +194,7 @@ impl Dev {
             himd: None,
             himd_ev: None,
             himd_busy: false,
+            himd_unfinished: None,
             batch_start: 0,
             batch_t0: None,
             title_hint: None,
@@ -1014,6 +1018,7 @@ impl App {
             for ev in rx.try_iter() {
                 if matches!(ev, Ev::Idle) {
                     self.dev.himd_busy = false;
+                    self.dev.himd_unfinished = None;
                     // Show the new tracks straight away.
                     if let Some(d) = &self.dev.himd {
                         if let Ok(d) = crate::himd::open(&d.root) {
@@ -1463,6 +1468,74 @@ impl App {
         }
     }
 
+    /// End the Hi-MD session: safely remove the recorder, so it stops its
+    /// disc. Its tab goes once the drive has gone.
+    fn himd_disconnect(&mut self) {
+        if self.dev.himd_busy {
+            self.error("Wait for the current transfer to finish");
+            return;
+        }
+        let Some(root) = self.dev.himd.as_ref().map(|d| d.root.clone()) else { return };
+        self.dev.himd_busy = true;
+        self.dev.busy = Some("Disconnecting the recorder".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.dev.himd_ev = Some(rx);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let send = |e: Ev| {
+                let _ = tx.send(e);
+                ctx.request_repaint();
+            };
+            match crate::eject::disconnect(&root) {
+                Ok(()) => send(Ev::Info("Disconnected the Hi-MD recorder: it has stopped its disc and can be unplugged. Unplug it and plug it in again to use it here.".into())),
+                Err(e) => send(Ev::Error(format!("Couldn't disconnect the recorder: {e}"))),
+            }
+            send(Ev::Idle);
+        });
+    }
+
+    /// Ask the recorder to confirm (sign) the Hi-MD disc as it is, finishing
+    /// a change it didn't confirm last time. In the background.
+    fn himd_finish(&mut self) {
+        use crate::himd_write::{self as hw, BatchError};
+        if self.dev.himd_busy {
+            self.error("Wait for the current transfer to finish");
+            return;
+        }
+        let Some(root) = self.dev.himd.as_ref().map(|d| d.root.clone()) else { return };
+        self.dev.himd_busy = true;
+        self.dev.busy = Some("Finishing the Hi-MD disc".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.dev.himd_ev = Some(rx);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let send = |e: Ev| {
+                let _ = tx.send(e);
+                ctx.request_repaint();
+            };
+            let r = match hw::finish_disc(&root) {
+                Ok(()) => Ok(()),
+                Err(BatchError::NeedsAdmin) => {
+                    send(Ev::Info("Windows asks for permission to finish the Hi-MD disc".into()));
+                    #[cfg(target_os = "windows")]
+                    {
+                        hw::finish_disc_elevated(&root)
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        Err("Windows only".to_string())
+                    }
+                }
+                Err(BatchError::Failed(e)) => Err(e),
+            };
+            match r {
+                Ok(()) => send(Ev::Info("The recorder confirmed the Hi-MD disc; its tracks are ready to play. When you've finished, press Disconnect (on the recorder's tab) so the recorder stops its disc.".into())),
+                Err(e) => send(Ev::Error(format!("Finishing the Hi-MD disc failed: {e}"))),
+            }
+            send(Ev::Idle);
+        });
+    }
+
     /// Erase every track on the Hi-MD disc, in the background.
     fn himd_wipe(&mut self) {
         use crate::himd_write::{self as hw, BatchError};
@@ -1497,7 +1570,7 @@ impl App {
                 Err(BatchError::Failed(e)) => Err(e),
             };
             match r {
-                Ok(()) => send(Ev::Info("Erased the Hi-MD disc. Use \"Safely remove\" in Windows before unplugging the recorder.".into())),
+                Ok(()) => send(Ev::Info("Erased the Hi-MD disc. When you've finished, press Disconnect (on the recorder's tab) so the recorder stops its disc.".into())),
                 Err(e) => send(Ev::Error(format!("Erasing the Hi-MD disc failed: {e}"))),
             }
             send(Ev::Idle);
@@ -1632,10 +1705,13 @@ impl App {
                 };
                 match results {
                     Ok(v) => {
+                        let all_ok = v.iter().all(|r| r.is_ok());
                         for (id, r) in ids.iter().zip(v) {
                             send(Ev::JobDone(*id, r));
                         }
-                        send(Ev::Info("Finished writing to the Hi-MD disc. Use \"Safely remove\" in Windows before unplugging the recorder.".into()));
+                        if all_ok {
+                            send(Ev::Info("Finished writing to the Hi-MD disc. When you've finished, press Disconnect (on the recorder's tab) so the recorder stops its disc.".into()));
+                        }
                     }
                     Err(e) => {
                         send(Ev::Error(format!("Hi-MD: {e}")));
@@ -2751,14 +2827,14 @@ impl App {
         ui.add(egui::Label::new(RichText::new(self.himd_mode.note()).size(11.0).color(DIM)).wrap());
         ui.add_space(12.0);
         let n = self.lib_sel.len();
-        let can = crate::himd_write::AVAILABLE && cfg!(target_os = "windows") && !self.dev.himd_busy;
+        let can = crate::himd_write::available() && cfg!(target_os = "windows") && !self.dev.himd_busy;
         let enabled = n > 0 && can;
         let btn = egui::Button::new(RichText::new("Send  >>").size(16.0).strong().color(if enabled { BG } else { DIM }))
             .fill(if enabled { AMBER } else { PANEL2 })
             .min_size(Vec2::new(128.0, 44.0))
             .corner_radius(CornerRadius::same(6));
-        let tip = if !crate::himd_write::AVAILABLE {
-            "Writing to Hi-MD discs isn't part of this version of Disc Harbor (its code has a different licence). Viewing Hi-MD discs works."
+        let tip = if !crate::himd_write::available() {
+            "Disc Harbor's Hi-MD writer (disc-harbor-himd) is missing from the program's folder. Download Disc Harbor again and keep all its files together."
         } else if !cfg!(target_os = "windows") {
             "Recording to Hi-MD discs only works on Windows for now"
         } else if self.dev.himd_busy {
@@ -3042,6 +3118,14 @@ impl App {
                     }
                 }
                 DevKind::HiMd(root) => {
+                    if ui
+                        .add_enabled(!self.dev.himd_busy, egui::Button::new("Disconnect").small())
+                        .on_hover_text("End the session: the recorder finishes saving and stops its disc, ready to unplug (like \"Safely remove\" in Windows)")
+                        .on_disabled_hover_text("Wait for the current transfer to finish")
+                        .clicked()
+                    {
+                        self.himd_disconnect();
+                    }
                     if ui.small_button("Open drive").on_hover_text("Show the disc's drive in the file browser").clicked() {
                         crate::himd::open_in_file_browser(root);
                     }
@@ -3143,6 +3227,49 @@ impl App {
         });
     }
 
+    /// When the recorder didn't confirm the disc's last change: say so, with a
+    /// button that asks it again.
+    fn himd_unfinished_card(&mut self, ui: &mut egui::Ui, root: &std::path::Path) {
+        let fresh = matches!(&self.dev.himd_unfinished, Some((r, _)) if r.as_path() == root);
+        if !fresh && !self.dev.himd_busy {
+            let preview = self.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_UNFINISHED").is_some();
+            let unfinished = preview || crate::himd_write::needs_finishing(root);
+            self.dev.himd_unfinished = Some((root.to_path_buf(), unfinished));
+        }
+        if !matches!(&self.dev.himd_unfinished, Some((r, true)) if r.as_path() == root) {
+            return;
+        }
+        egui::Frame::new()
+            .fill(PANEL2)
+            .stroke(Stroke::new(1.0, AMBER.gamma_multiply(0.6)))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "The recorder was busy and didn't confirm the last change to this disc, so the newest tracks may not play yet. \
+                             Leave it plugged in and press Finish the disc.",
+                        )
+                        .size(12.0)
+                        .color(TEXT),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(4.0);
+                let busy = self.dev.himd_busy;
+                if ui
+                    .add_enabled(!busy, egui::Button::new(RichText::new("Finish the disc").color(BG).strong()).fill(AMBER))
+                    .on_hover_text("Ask the recorder to confirm the disc as it is now (Windows asks for permission)")
+                    .clicked()
+                {
+                    self.himd_finish();
+                }
+            });
+        ui.add_space(6.0);
+    }
+
     /// A Hi-MD disc (recorder in Hi-MD mode, showing up as a drive): what's on it.
     fn himd_view(&mut self, ui: &mut egui::Ui, disc: &crate::himd::HimdDisc) {
         ui.horizontal(|ui| {
@@ -3188,33 +3315,31 @@ impl App {
             ui.add_space(8.0);
         }
         self.last_session_line(ui);
-        egui::Frame::new()
-            .fill(PANEL2)
-            .stroke(Stroke::new(1.0, AMBER.gamma_multiply(0.5)))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::same(10))
+        self.himd_unfinished_card(ui, &disc.root);
+        // What can be done with the disc in this mode, and why it's in it: one fold-out.
+        egui::CollapsingHeader::new(RichText::new("Your recorder is in Hi-MD mode: what that means").size(12.0).color(DIM))
+            .id_salt("about-himd-mode")
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+                let text = if !crate::himd_write::available() {
+                    "Disc Harbor can show what's on this disc, but its Hi-MD writer (disc-harbor-himd) is missing from the program's folder, so it can't write to it. \
+                     Download Disc Harbor again and keep all its files together."
+                } else if cfg!(target_os = "windows") {
+                    "Select music on the left, pick a format in the middle and press Send: \
+                     Disc Harbor's Hi-MD writer encrypts and signs the tracks the way the recorder expects (based on the open-source himd-js library). \
+                     Hi-MD writing is new and hasn't been tried on every recorder yet, so try it first with a disc whose music you have elsewhere."
+                } else {
+                    "Disc Harbor can show what's on this disc; recording to Hi-MD discs only works on Windows for now. \
+                     A standard MiniDisc (not formatted as Hi-MD) puts the recorder in Net MD mode, which works everywhere."
+                };
+                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(TEXT)).wrap());
                 ui.add(
                     egui::Label::new(
-                        RichText::new(if cfg!(target_os = "windows") {
-                            "Your recorder is in Hi-MD mode. Select music on the left, pick a format in the middle and press Send: \
-                             Disc Harbor encrypts and signs the tracks the way the recorder expects (based on the open-source himd-js library). \
-                             Hi-MD writing is new and hasn't been tried on every recorder yet, so try it first with a disc whose music you have elsewhere."
-                        } else {
-                            "Your recorder is in Hi-MD mode. Disc Harbor can show what's on this disc; recording to Hi-MD discs only works on Windows for now. \
-                             A standard MiniDisc (not formatted as Hi-MD) puts the recorder in Net MD mode, which works everywhere."
-                        })
-                        .size(12.0)
-                        .color(TEXT),
+                        RichText::new("When you've finished, press Disconnect (top right) so the recorder stops its disc and can be unplugged.").size(12.0).color(TEXT),
                     )
                     .wrap(),
                 );
-            });
-        ui.add_space(4.0);
-        egui::CollapsingHeader::new(RichText::new("Why is this disc in Hi-MD mode?").size(12.0).color(DIM))
-            .id_salt("why-himd")
-            .show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Why is this disc in Hi-MD mode?").size(12.0).strong().color(TEXT));
                 let size = disc.total_bytes.map(|t| format!(" ({} in Hi-MD format)", fmt_mb(t as f64))).unwrap_or_default();
                 let kind = match disc.disc_kind() {
                     crate::himd::DiscKind::HiMd1Gb => format!(

@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "disc-harbor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "cpal",
@@ -772,6 +772,17 @@ dependencies = [
  "wasapi",
  "windows-sys 0.59.0",
  "winit",
+]
+
+[[package]]
+name = "disc-harbor-himd"
+version = "0.1.1"
+dependencies = [
+ "des",
+ "getrandom 0.2.17",
+ "serde",
+ "serde_json",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

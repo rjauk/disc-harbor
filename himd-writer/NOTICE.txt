@@ -1,0 +1,29 @@
+disc-harbor-himd - Disc Harbor's Hi-MD writer
+=============================================
+
+This program writes tracks to Hi-MD MiniDiscs, renames and erases them, and
+asks the recorder to sign each change. Disc Harbor runs it and talks to it
+only through a job file, a result file and lines of progress; it is its own
+program, shipped next to Disc Harbor.
+
+Licence: GNU General Public License, version 2 only (see LICENSE).
+Source code: https://github.com/rjauk/disc-harbor (the himd-writer folder).
+
+It is a Rust port of parts of himd-js by asivery
+(https://github.com/asivery/himd-js, version 0.2.15, GPL-2.0-only): the track
+list edits, the audio block layout and encryption, the signing session with
+the recorder, and the recorder's disc commands. himd-js in turn credits
+M. Karcher and the linux-minidisc project's documentation of the Hi-MD format.
+
+Because it's derived from a GPL-2.0-only library, this program is under the
+same licence, and it stays a separate program from Disc Harbor (GPL-3.0 or
+later), which uses libraries that can't be combined with GPL-2.0-only code.
+
+It's built with these libraries, all of which may be used under the MIT
+licence: des, cipher, crypto-common, inout, generic-array, typenum, getrandom,
+cfg-if, libc, wasi, serde, serde_core, serde_json, itoa, memchr, zmij,
+windows-sys and windows-targets (plus serde_derive, proc-macro2, quote, syn and
+unicode-ident while building). Their licence texts are in
+THIRD-PARTY-LICENSES.txt, next to this file in the downloads.
+
+This program comes with NO WARRANTY, to the extent permitted by law.

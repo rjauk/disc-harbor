@@ -10,6 +10,10 @@ icons="$HOME/.local/share/icons/hicolor/256x256/apps"
 mkdir -p "$bin" "$apps" "$icons"
 
 install -m 755 "$here/disc-harbor" "$bin/disc-harbor"
+# The Hi-MD writer: a separate program Disc Harbor runs, kept next to it.
+if [ -f "$here/disc-harbor-himd" ]; then
+    install -m 755 "$here/disc-harbor-himd" "$bin/disc-harbor-himd"
+fi
 install -m 644 "$here/disc-harbor.png" "$icons/disc-harbor.png"
 # The menu entry points at the program itself, in case ~/.local/bin isn't on the PATH.
 sed "s|^Exec=.*|Exec=$bin/disc-harbor|" "$here/disc-harbor.desktop" > "$apps/disc-harbor.desktop"

@@ -9,6 +9,9 @@
 pub enum ScsiError {
     /// Windows wants admin rights for these commands.
     NeedsAdmin,
+    /// The recorder is still busy (usually saving music it was just sent);
+    /// asking again a little later works.
+    Busy(String),
     Other(String),
 }
 
@@ -16,7 +19,7 @@ impl std::fmt::Display for ScsiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ScsiError::NeedsAdmin => write!(f, "Windows needs permission to talk to the recorder"),
-            ScsiError::Other(s) => write!(f, "{s}"),
+            ScsiError::Busy(s) | ScsiError::Other(s) => write!(f, "{s}"),
         }
     }
 }
@@ -107,7 +110,7 @@ mod imp {
             req.spt.sense_info_length = 32;
             req.spt.data_in = if data_in { DATA_IN } else { DATA_OUT };
             req.spt.data_transfer_length = len as u32;
-            req.spt.timeout_value = 30;
+            req.spt.timeout_value = 60;
             req.spt.data_buffer_offset = std::mem::offset_of!(Request, data);
             req.spt.sense_info_offset = std::mem::offset_of!(Request, sense) as u32;
             req.spt.cdb = *cdb;
@@ -120,14 +123,24 @@ mod imp {
             let ok = unsafe { DeviceIoControl(self.h, IOCTL_SCSI_PASS_THROUGH, p, size, p, size, &mut got, std::ptr::null_mut()) };
             if ok == 0 {
                 let e = unsafe { GetLastError() };
-                return Err(if e == 5 { ScsiError::NeedsAdmin } else { ScsiError::Other(format!("The recorder didn't take a command (Windows error {e})")) });
+                let msg = format!("The recorder didn't take a command (Windows error {e})");
+                return Err(match e {
+                    5 => ScsiError::NeedsAdmin,
+                    // ERROR_SEM_TIMEOUT: no answer in time, the recorder was busy.
+                    121 => ScsiError::Busy(msg),
+                    _ => ScsiError::Other(msg),
+                });
             }
             if req.spt.scsi_status != 0 {
                 let key = req.sense[2] & 0x0f;
-                return Err(ScsiError::Other(format!(
+                let msg = format!(
                     "The recorder refused a command (status {}, sense {key:x}/{:02x}/{:02x})",
                     req.spt.scsi_status, req.sense[12], req.sense[13]
-                )));
+                );
+                // Busy status, or "not ready" while it becomes ready or an
+                // operation (saving to the disc) is in progress (sense 2/04/xx).
+                let busy = req.spt.scsi_status == 0x08 || (key == 2 && req.sense[12] == 0x04);
+                return Err(if busy { ScsiError::Busy(msg) } else { ScsiError::Other(msg) });
             }
             Ok(req.data[..len].to_vec())
         }
