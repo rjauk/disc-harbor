@@ -26,6 +26,7 @@ use tagedit::{menu_tracks, tag_menu};
 mod delete;
 mod binui;
 mod installui;
+mod updateui;
 mod albumname;
 
 // Palette (original design).
@@ -273,6 +274,7 @@ pub struct App {
     show_help: bool,
     show_settings: bool,
     install: installui::InstallUi,
+    update: updateui::UpdateUi,
     namer: albumname::AlbumNamer,
     focus_dialog: bool,
     dragging: bool,
@@ -376,6 +378,7 @@ impl App {
             confirm: None,
             show_help: false,
             install: Default::default(),
+            update: Default::default(),
             namer: Default::default(),
             show_settings: false,
             focus_dialog: false,
@@ -408,6 +411,21 @@ impl App {
             // The offer to install, and its window, as on another computer.
             app.install.preview = true;
             app.install.open = true;
+        }
+        if let Some(v) = std::env::var("DISC_HARBOR_PREVIEW_UPDATE").ok().filter(|_| app.shot.is_some()) {
+            // The "Update available" notice, as if GitHub had this version
+            // ("open": with its window).
+            let (v, open) = match v.strip_suffix(",open") {
+                Some(v) => (v.to_string(), true),
+                None => (v, false),
+            };
+            app.settings.update_latest = v;
+            app.settings.update_skipped.clear();
+            app.update.open = open;
+        }
+        app.update_check_on_start();
+        if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_SETTINGS").is_some() {
+            app.show_settings = true;
         }
         if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_HELP").is_some() {
             app.show_help = true;
@@ -492,6 +510,23 @@ impl App {
                 // Preview of the Cover Art view (not saved).
                 app.settings.library_view = 3;
                 app.cover_key = Some("album:low tide|".into());
+            }
+            if std::env::var_os("DISC_HARBOR_PREVIEW_LONG").is_some() {
+                // Preview of very long names, to check nothing runs into the next column.
+                for t in app.library.iter_mut() {
+                    t.title = format!("{} (Extended Twelve-Inch Remix Featuring the Whole Orchestra and Choir)", t.title);
+                    t.album = format!("{}: The Complete Sessions, Outtakes and Rarities Deluxe Anniversary Edition", t.album);
+                    if t.artist == "Ana Ruiz Trio" {
+                        t.artist = "Ana Ruiz Trio with the Very Long Named Harbourside Philharmonic Orchestra".into();
+                    }
+                    if t.artist == "Lantern Club" {
+                        // A huge total, like a big Compilations entry.
+                        t.secs *= 1000.0;
+                    }
+                }
+                if let Some(v) = std::env::var("DISC_HARBOR_PREVIEW_VIEW").ok().and_then(|v| v.parse().ok()) {
+                    app.settings.library_view = v;
+                }
             }
             if std::env::var_os("DISC_HARBOR_PREVIEW_ALBUMS").is_some() {
                 // Preview of the Albums view, with a mixed-artist album open (not saved).
@@ -1890,24 +1925,13 @@ impl App {
                         ui.label(RichText::new("MiniDisc music manager").size(11.0).color(DIM));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // A quiet "support the project" link, right of Help.
-                        let coffee = ui
-                            .add(egui::Label::new(RichText::new("Buy me a coffee").size(11.0).color(DIM)).sense(Sense::click()))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Disc Harbor is free. If you'd like to support it, you can buy the developer a coffee (opens in your browser).");
-                        if coffee.hovered() {
-                            ui.painter().hline(coffee.rect.x_range(), coffee.rect.bottom(), egui::Stroke::new(1.0, DIM));
-                        }
-                        if coffee.clicked() {
-                            crate::install::open_web(COFFEE_URL);
-                        }
-                        ui.add_space(4.0);
                         if ui.button("Help").clicked() {
                             self.show_help = true;
                         }
                         if ui.button("Settings").clicked() {
                             self.show_settings = true;
                         }
+                        self.update_notice(ui);
                         self.install_offer(ui);
                         ui.add_space(10.0);
                         // Each recorder has its own tab on the right; here just how many there are.
@@ -2548,7 +2572,11 @@ impl App {
         });
         ui.add_space(2.0);
         let heading = if by_album { "Album / track" } else { "Artist / album / track" };
-        header_row(ui, &[heading, "", "Time", "Type"], &[0.6, 0.2, 0.1, 0.1]);
+        {
+            let hw = ui.available_width().max(1.0);
+            let (cx, tx, kx) = tree_cols(hw);
+            header_row(ui, &[heading, "", "Time", "Type"], &[(cx - 8.0).max(0.0) / hw, (tx - cx) / hw, (kx - tx) / hw, (hw - kx) / hw]);
+        }
 
         let mods = ui.input(|i| i.modifiers);
         let mut toggle_artist: Option<String> = None;
@@ -2575,8 +2603,30 @@ impl App {
                 let p = ui.painter();
                 let hover = resp.hovered();
                 let y = rect.center().y;
-                let right = |text: String, frac: f32, color: Color32| {
-                    p.text(Pos2::new(rect.left() + w * frac, y), Align2::LEFT_CENTER, text, FontId::proportional(12.5), color);
+                let (count_x, time_x, kind_x) = tree_cols(w);
+                // A text in its column, cut short with "…" rather than running into the next.
+                let cell = |text: &str, from: f32, to: f32, color: Color32| {
+                    fit_text(p, Pos2::new(rect.left() + from, y), text, FontId::proportional(12.5), color, to - from - 10.0);
+                };
+                let count = |text: String, color: Color32| cell(&text, count_x, time_x, color);
+                let time = |secs: f64, color: Color32| {
+                    let (short, full) = fmt_total(secs);
+                    let painted = fit_text(p, Pos2::new(rect.left() + time_x, y), &short, FontId::proportional(12.5), color, kind_x - time_x - 10.0);
+                    if let Some(full) = full {
+                        hover_tip(p, painted, &full);
+                    }
+                };
+                // A name (and, after it, a dimmer note) from `from` up to `to`; the
+                // note gives way first when both don't fit.
+                let name = |from: f32, to: f32, text: &str, size: f32, color: Color32, note: &str, note_color: Color32| {
+                    let room = to - from - 10.0;
+                    let note_w = if note.is_empty() { 0.0 } else { text_width(p, note, FontId::proportional(size - 1.0)) + 10.0 };
+                    let name_room = if note.is_empty() { room } else { (room - note_w).max(room * 0.6) };
+                    let painted = fit_text(p, Pos2::new(rect.left() + from, y), text, FontId::proportional(size), color, name_room);
+                    if !note.is_empty() {
+                        let at = painted.right().max(rect.left() + from) + 10.0;
+                        fit_text(p, Pos2::new(at, y), note, FontId::proportional(size - 1.0), note_color, rect.left() + to - 10.0 - at);
+                    }
                 };
                 match &rows[pos] {
                     Row::Artist(gi) => {
@@ -2586,19 +2636,18 @@ impl App {
                         let sel = !all.is_empty() && all.iter().all(|i| self.lib_sel.contains(i));
                         p.rect_filled(rect, CornerRadius::ZERO, if sel { ACCENT_DIM } else if hover { Color32::from_rgb(0x24, 0x2b, 0x35) } else { PANEL });
                         draw_arrow(p, Pos2::new(rect.left() + 12.0, y), open, ACCENT);
-                        let clip = Rect::from_min_max(rect.min, Pos2::new(rect.left() + w * 0.58, rect.bottom()));
-                        let painted = p.with_clip_rect(clip).text(Pos2::new(rect.left() + 26.0, y), Align2::LEFT_CENTER, &g.name, FontId::proportional(14.0), if sel { Color32::WHITE } else { TEXT });
                         let albums = g.albums.len();
                         let plural = |n: usize| if n == 1 { "" } else { "s" };
+                        // In the Albums view: the album's artist (or "Compilation") after its name.
+                        let artist = if by_album { g.albums.first().map(|a| a.name.as_str()).unwrap_or("") } else { "" };
+                        let main = if sel { Color32::WHITE } else { TEXT };
+                        name(26.0, count_x, &g.name, 14.0, main, artist, if sel { Color32::WHITE } else { DIM });
                         if by_album {
-                            // The album's artist (or "Compilation") after its name.
-                            let artist = g.albums.first().map(|a| a.name.as_str()).unwrap_or("");
-                            p.with_clip_rect(clip).text(Pos2::new(painted.right() + 10.0, y), Align2::LEFT_CENTER, artist, FontId::proportional(12.5), if sel { Color32::WHITE } else { DIM });
-                            right(format!("{} track{}", g.count, plural(g.count)), 0.6, DIM);
+                            count(format!("{} track{}", g.count, plural(g.count)), DIM);
                         } else {
-                            right(format!("{} track{}, {} album{}", g.count, plural(g.count), albums, plural(albums)), 0.6, DIM);
+                            count(format!("{} track{}, {} album{}", g.count, plural(g.count), albums, plural(albums)), DIM);
                         }
-                        right(fmt_time(g.secs), 0.8, DIM);
+                        time(g.secs, DIM);
                         if resp.clicked() {
                             if mods.command || mods.shift {
                                 select_group = Some((all.clone(), true));
@@ -2633,10 +2682,9 @@ impl App {
                         let sel = !a.tracks.is_empty() && a.tracks.iter().all(|i| self.lib_sel.contains(i));
                         p.rect_filled(rect, CornerRadius::ZERO, if sel { ACCENT_DIM } else if hover { Color32::from_rgb(0x24, 0x2b, 0x35) } else { BG });
                         draw_arrow(p, Pos2::new(rect.left() + 32.0, y), open, AMBER);
-                        let clip = Rect::from_min_max(rect.min, Pos2::new(rect.left() + w * 0.58, rect.bottom()));
-                        p.with_clip_rect(clip).text(Pos2::new(rect.left() + 46.0, y), Align2::LEFT_CENTER, &a.name, FontId::proportional(13.0), if sel { Color32::WHITE } else { AMBER });
-                        right(format!("{} track{}", a.tracks.len(), if a.tracks.len() == 1 { "" } else { "s" }), 0.6, DIM);
-                        right(fmt_time(a.secs), 0.8, DIM);
+                        name(46.0, count_x, &a.name, 13.0, if sel { Color32::WHITE } else { AMBER }, "", DIM);
+                        count(format!("{} track{}", a.tracks.len(), if a.tracks.len() == 1 { "" } else { "s" }), DIM);
+                        time(a.secs, DIM);
                         if resp.clicked() {
                             if mods.command || mods.shift {
                                 select_group = Some((a.tracks.clone(), true));
@@ -2691,19 +2739,16 @@ impl App {
                             let (x, size) = if multi { (rect.left() + 40.0, 10.5) } else { (rect.left() + 50.0, 11.5) };
                             p.text(Pos2::new(x, y), Align2::LEFT_CENTER, no, FontId::monospace(size), DIM);
                         }
-                        let clip = Rect::from_min_max(rect.min, Pos2::new(rect.left() + w * 0.58, rect.bottom()));
                         let title_col = if sel { Color32::WHITE } else if this { GREEN } else { TEXT };
-                        let painted = p.with_clip_rect(clip).text(Pos2::new(rect.left() + 74.0, y), Align2::LEFT_CENTER, &t.title, FontId::proportional(13.0), title_col);
                         let extra = match note {
                             library::TrackNote::Artist => t.artist.trim(),
                             library::TrackNote::Album => t.album.trim(),
                             library::TrackNote::None => "",
                         };
-                        if !extra.is_empty() {
-                            p.with_clip_rect(clip).text(Pos2::new(painted.right() + 8.0, y), Align2::LEFT_CENTER, extra, FontId::proportional(12.0), if sel { Color32::WHITE } else { DIM });
-                        }
-                        right(fmt_time(t.secs), 0.8, if sel { Color32::WHITE } else { DIM });
-                        right(t.kind.clone(), 0.9, DIM);
+                        // Tracks have no count, so their names can use that column too.
+                        name(74.0, time_x, &t.title, 13.0, title_col, extra, if sel { Color32::WHITE } else { DIM });
+                        time(t.secs, if sel { Color32::WHITE } else { DIM });
+                        cell(&t.kind, kind_x, w, DIM);
                         let on_spot_click = resp.interact_pointer_pos().map(|pt| spot.contains(pt)).unwrap_or(false);
                         if resp.clicked() && on_spot_click {
                             listen = Some(*i);
@@ -4209,7 +4254,10 @@ impl App {
 
         if self.show_settings {
             let mut open = true;
+            // Taller than a small window, so it scrolls.
+            let room = (ctx.content_rect().height() - 120.0).max(200.0);
             egui::Window::new("Settings").open(&mut open).collapsible(false).default_width(460.0).show(ctx, |ui| {
+              egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
                 ui.label(RichText::new("Music folders").strong());
                 let mut remove = None;
                 for (i, f) in self.settings.folders.iter().enumerate() {
@@ -4357,10 +4405,26 @@ impl App {
                     ui.separator();
                     self.install_settings(ui);
                 }
+                ui.separator();
+                self.update_settings(ui);
+                ui.separator();
+                ui.label(RichText::new("Support Disc Harbor").strong());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Disc Harbor is free. If you'd like to support it:").color(DIM));
+                    if ui.small_button("Buy me a coffee").on_hover_text(COFFEE_URL).clicked() {
+                        crate::install::open_web(COFFEE_URL);
+                    }
+                });
+                if self.shot.is_some() && std::env::var("DISC_HARBOR_PREVIEW_SETTINGS").is_ok_and(|v| v == "end") {
+                    // For screenshots: the bottom of Settings.
+                    ui.scroll_to_cursor(Some(Align::BOTTOM));
+                }
+              });
             });
             self.show_settings = open;
         }
         self.install_window(ctx);
+        self.update_window(ctx);
 
         if self.show_help {
             let mut open = true;
@@ -4484,6 +4548,7 @@ impl eframe::App for App {
         self.poll_rip();
         self.poll_rec();
         self.poll_clean();
+        self.poll_update();
         self.tag_editor(&ctx);
         // Files dropped onto the window go into My Music.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
@@ -4775,6 +4840,73 @@ fn draw_moving_bar(p: &egui::Painter, r: Rect, frac: f32, t: f32) {
     p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, LINE), StrokeKind::Inside);
 }
 
+/// Paint one line of text starting at `pos` (left edge, middle), no wider
+/// than `max_w`: text that doesn't fit ends in "…" instead of running into
+/// the next column. Gives where it was painted (empty when there's no room).
+fn fit_text(p: &egui::Painter, pos: Pos2, text: &str, font: FontId, color: Color32, max_w: f32) -> Rect {
+    if max_w < 10.0 || text.is_empty() {
+        return Rect::from_min_size(pos, Vec2::ZERO);
+    }
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, color));
+    job.wrap = egui::text::TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = p.layout_job(job);
+    let elided = galley.elided;
+    let rect = Align2::LEFT_CENTER.anchor_size(pos, galley.size());
+    p.galley(rect.min, galley, color);
+    if elided {
+        // Cut short: the whole text when the mouse is over it.
+        hover_tip(p, rect, text);
+    }
+    rect
+}
+
+/// Show `text` in a tooltip while the mouse is over `rect` (painted text,
+/// which has no widget of its own to carry one).
+fn hover_tip(p: &egui::Painter, rect: Rect, text: &str) {
+    let ctx = p.ctx();
+    let Some(at) = ctx.pointer_hover_pos() else { return };
+    let over = rect.expand2(Vec2::new(2.0, 3.0));
+    // Only where it can be seen: not scrolled away or under a window.
+    if !over.contains(at) || !p.clip_rect().contains(at) || ctx.layer_id_at(at) != Some(p.layer_id()) || ctx.input(|i| i.pointer.any_down()) {
+        return;
+    }
+    let id = egui::Id::unique(("cut-text", p.layer_id(), rect.min.x as i32, rect.min.y as i32));
+    egui::Tooltip::always_open(ctx.clone(), p.layer_id(), id, egui::PopupAnchor::Pointer).show(|ui| {
+        ui.label(text);
+    });
+}
+
+/// A total playing time for the My Music tree: "12:48", "3:05:10", and from
+/// ten hours "265 h", which fits the Time column. The second part is the
+/// full length for a tooltip when it's been shortened.
+fn fmt_total(secs: f64) -> (String, Option<String>) {
+    let s = secs.max(0.0).round() as u64;
+    if s < 10 * 3600 {
+        return (fmt_time(secs), None);
+    }
+    let (h, m) = (s / 3600, (s / 60) % 60);
+    let days = s as f64 / 86400.0;
+    let full = if days >= 2.0 { format!("{h} hours {m} minutes (about {days:.0} days)") } else { format!("{h} hours {m} minutes") };
+    (format!("{h} h"), Some(full))
+}
+
+/// Where the My Music tree's columns start, from the row's left edge, for a
+/// row `w` wide: (count, time, type). Time and type keep their width at the
+/// right; the "12 tracks, 3 albums" column gets up to 170 px and is left out
+/// when there isn't room for it. Names get everything to the left.
+fn tree_cols(w: f32) -> (f32, f32, f32) {
+    let kind_x = (w - 58.0).max(0.0);
+    let time_x = (kind_x - 64.0).max(0.0);
+    let count_w = (time_x * 0.3).min(170.0);
+    let count_x = if count_w < 90.0 { time_x } else { time_x - count_w };
+    (count_x, time_x, kind_x)
+}
+
+/// How wide a line of text is, unwrapped.
+fn text_width(p: &egui::Painter, text: &str, font: FontId) -> f32 {
+    p.layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x
+}
+
 fn header_row(ui: &mut egui::Ui, names: &[&str], cols: &[f32]) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
@@ -4782,7 +4914,8 @@ fn header_row(ui: &mut egui::Ui, names: &[&str], cols: &[f32]) {
     p.rect_filled(rect, CornerRadius::same(3), PANEL2);
     let mut x = rect.left() + 8.0;
     for (n, c) in names.iter().zip(cols) {
-        p.text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, n.to_uppercase(), FontId::proportional(10.5), DIM);
+        let room = (c * w - 8.0).min(rect.right() - x - 4.0);
+        fit_text(p, Pos2::new(x, rect.center().y), &n.to_uppercase(), FontId::proportional(10.5), DIM, room);
         x += c * w;
     }
 }
@@ -4889,8 +5022,8 @@ fn session_section(ui: &mut egui::Ui, rows: &[SessionRow], first: usize, cols: &
                 _ if i == cols.len() - 1 => (r.mode.to_string(), DIM),
                 _ => (String::new(), DIM),
             };
-            let clip = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new((x + cw - 8.0).min(rect.right() - 28.0), rect.bottom()));
-            p.with_clip_rect(clip).text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), col);
+            let room = (cw - 10.0).min(rect.right() - 28.0 - x);
+            fit_text(p, Pos2::new(x, rect.center().y), &text, FontId::proportional(13.0), col, room);
             x += cw;
         }
     }
@@ -4917,7 +5050,7 @@ fn table_row(ui: &mut egui::Ui, cells: &[String], cols: &[f32], selected: bool, 
     let mut x = rect.left() + 8.0;
     for (i, (cell, c)) in cells.iter().zip(cols).enumerate() {
         let cw = c * w;
-        let clip = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new((x + cw - 8.0).min(rect.right()), rect.bottom()));
+        let room = (cw - 10.0).min(rect.right() - x - 4.0);
         let color = if selected {
             Color32::WHITE
         } else if i == main {
@@ -4925,7 +5058,7 @@ fn table_row(ui: &mut egui::Ui, cells: &[String], cols: &[f32], selected: bool, 
         } else {
             DIM
         };
-        p.with_clip_rect(clip).text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, cell, FontId::proportional(13.0), color);
+        fit_text(p, Pos2::new(x, rect.center().y), cell, FontId::proportional(13.0), color, room);
         x += cw;
     }
     resp
@@ -4991,4 +5124,18 @@ fn capacity_bar(ui: &mut egui::Ui, disc: &DiscInfo, pending: f64, selected: f64,
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fmt_total;
+
+    #[test]
+    fn long_totals_fit_the_time_column() {
+        assert_eq!(fmt_total(768.0), ("12:48".to_string(), None));
+        assert_eq!(fmt_total(3.0 * 3600.0 + 310.0).0, "3:05:10");
+        let (short, full) = fmt_total(265.0 * 3600.0 + 57.0 * 60.0 + 12.0);
+        assert_eq!(short, "265 h");
+        assert_eq!(full.as_deref(), Some("265 hours 57 minutes (about 11 days)"));
+    }
 }

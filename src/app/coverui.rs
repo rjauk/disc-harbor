@@ -291,11 +291,17 @@ impl App {
                             };
                             p.text(Pos2::new(rect.left() + 6.0, y), Align2::LEFT_CENTER, no, FontId::monospace(10.5), DIM);
                         }
-                        let clip = Rect::from_min_max(rect.min, Pos2::new(rect.right() - 52.0, rect.bottom()));
+                        // Title (and a compilation's artist after it) up to the time, cut short with "…".
+                        let end = rect.right() - 60.0;
+                        let room = end - (rect.left() + 36.0);
                         let title_col = if sel_row { Color32::WHITE } else if this { GREEN } else { TEXT };
-                        let painted = p.with_clip_rect(clip).text(Pos2::new(rect.left() + 36.0, y), Align2::LEFT_CENTER, &t.title, FontId::proportional(13.0), title_col);
-                        if show_artist && !t.artist.trim().is_empty() {
-                            p.with_clip_rect(clip).text(Pos2::new(painted.right() + 8.0, y), Align2::LEFT_CENTER, t.artist.trim(), FontId::proportional(12.0), if sel_row { Color32::WHITE } else { DIM });
+                        let artist = if show_artist { t.artist.trim() } else { "" };
+                        let artist_w = if artist.is_empty() { 0.0 } else { text_width(p, artist, FontId::proportional(12.0)) + 8.0 };
+                        let title_room = if artist.is_empty() { room } else { (room - artist_w).max(room * 0.6) };
+                        let painted = fit_text(p, Pos2::new(rect.left() + 36.0, y), &t.title, FontId::proportional(13.0), title_col, title_room);
+                        if !artist.is_empty() {
+                            let at = painted.right().max(rect.left() + 36.0) + 8.0;
+                            fit_text(p, Pos2::new(at, y), artist, FontId::proportional(12.0), if sel_row { Color32::WHITE } else { DIM }, end - at);
                         }
                         p.text(Pos2::new(rect.right() - 6.0, y), Align2::RIGHT_CENTER, fmt_time(t.secs), FontId::proportional(12.5), if sel_row { Color32::WHITE } else { DIM });
                         let on_spot_click = resp.interact_pointer_pos().is_some_and(|pt| spot.contains(pt));

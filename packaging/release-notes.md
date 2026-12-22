@@ -1,6 +1,13 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.1
+## What's new in 0.1.2
+
+- **Update notices.** Disc Harbor looks on GitHub once a day for a newer version. When there is one, a small "Update available" link appears at the top right, opening the download page. Only the app's name and version are sent. You can turn it off, or check by hand, in **Settings › Updates**.
+- **Long names fit their columns.** In My Music and the disc lists, long track, artist and album names end with "…" instead of running into the next column. Hover over one to see it in full.
+- **Tidier times.** Very long totals, such as a big Compilations entry, show as hours (for example "265 h"), with the full length on hover.
+- **Settings scrolls**, so its last sections can always be reached. The "Buy me a coffee" link moved from the top bar into Settings and Help.
+
+## What was new in 0.1.1
 
 - **Hi-MD writing is included.** Writing to Hi-MD discs (PCM, ATRAC3plus, LP2, LP4) now works in the downloads on Windows. It's done by Disc Harbor's Hi-MD writer, a small separate program shipped next to the app with its own licence (GPL-2.0-only).
 - **Disconnect for Hi-MD recorders.** A Disconnect button on the recorder's tab ends the session like "Safely remove" in Windows, so the recorder stops spinning its disc.

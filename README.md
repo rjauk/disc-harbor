@@ -93,6 +93,7 @@ Disc Harbor has no accounts, adverts or tracking. It only goes online to look th
 - **MusicBrainz** (musicbrainz.org) for album, artist and track names: it's sent the album or artist you search for, or a CD's track layout.
 - **Cover Art Archive** (coverartarchive.org) for album covers.
 - **AcoustID** (api.acoustid.org) to name recordings by their sound, only if you enter your own free AcoustID key: it's sent a fingerprint of the recorded sound.
+- **GitHub** (api.github.com), once a day at most, to see if a new version of Disc Harbor is out. Nothing about you or your music is sent. You can turn this off in **Settings › Updates**.
 
 Your settings and the saved list of your music stay on your computer.
 

@@ -265,6 +265,14 @@ pub struct Settings {
     pub compilation_songs: bool,
     /// "Install on this computer" was answered with "Don't ask again".
     pub install_dismissed: bool,
+    /// Look on GitHub (at most once a day) for a newer version of the app.
+    pub update_check: bool,
+    /// When GitHub was last asked (seconds since 1970; 0 = never).
+    pub update_checked: u64,
+    /// The newest version GitHub reported then, e.g. "0.1.2" (empty = none newer known).
+    pub update_latest: String,
+    /// The version whose notice was hidden with "Not now".
+    pub update_skipped: String,
 }
 
 impl Default for Settings {
@@ -295,6 +303,10 @@ impl Default for Settings {
             hide_compilations: false,
             compilation_songs: false,
             install_dismissed: false,
+            update_check: true,
+            update_checked: 0,
+            update_latest: String::new(),
+            update_skipped: String::new(),
         }
     }
 }

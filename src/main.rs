@@ -26,6 +26,7 @@ mod record;
 mod appsound;
 mod identify;
 mod usbdriver;
+mod update;
 
 use eframe::egui;
 
