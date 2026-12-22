@@ -14,7 +14,7 @@ Windows · macOS · Linux</p>
 </p>
 
 > [!WARNING]
-> **Disc Harbor is beta software.** It works for its author, but it hasn't been tested on many recorders or computers, and it may have bugs. It writes to your recorder's discs and can change your music files' tags and folders (the library clean-up asks first and can be undone), so **keep a backup of music you care about**.
+> **Disc Harbor is beta software.** It works for its author, but it hasn't been tested on many recorders or computers, and it will have bugs. It can write to your Minidiscs and can change your music files' tags and folders (the library clean-up asks first and can be undone), so **keep a backup of music you care about**.
 >
 > **It's free, and it comes with no support and no warranty.** You're welcome to use it, share it and change it (see [Licence](#licence)), and to [report problems or suggest ideas](#reporting-bugs-and-asking-for-features), but there's no promise of an answer, a fix or a new feature.
 
