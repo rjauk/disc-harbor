@@ -398,11 +398,24 @@ fn track_results(v: Vec<Option<String>>) -> Vec<Result<(), String>> {
     v.into_iter().map(|e| e.map_or(Ok(()), Err)).collect()
 }
 
+/// Add a plain explanation to errors people can't make sense of alone.
+fn explain(e: String) -> String {
+    // "Read-only file system (os error 30)": Linux (or macOS) mounted the
+    // disc so it can be read but not written.
+    if e.contains("os error 30") || e.to_lowercase().contains("read-only file system") {
+        return format!(
+            "{e}. This computer has the Hi-MD disc open read-only, so nothing was written. \
+             Writing to Hi-MD discs on Linux is still being worked on; for now, use Windows to put tracks on the disc."
+        );
+    }
+    e
+}
+
 fn as_batch(r: Result<Outcome, String>) -> Result<Vec<Option<String>>, BatchError> {
     match r {
-        Ok(Outcome::Done(v)) => Ok(v),
+        Ok(Outcome::Done(v)) => Ok(v.into_iter().map(|t| t.map(explain)).collect()),
         Ok(Outcome::NeedsAdmin) => Err(BatchError::NeedsAdmin),
-        Ok(Outcome::Failed(e)) | Err(e) => Err(BatchError::Failed(e)),
+        Ok(Outcome::Failed(e)) | Err(e) => Err(BatchError::Failed(explain(e))),
         Ok(Outcome::Answer(_)) => Err(BatchError::Failed("The Hi-MD writer gave an unexpected answer.".into())),
     }
 }
@@ -504,6 +517,14 @@ pub fn disk_space(root: &Path) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read-only disc on Linux gets a plain explanation; other errors don't.
+    #[test]
+    fn explains_a_read_only_disc() {
+        let e = explain("Couldn't write the track: Read-only file system (os error 30)".into());
+        assert!(e.contains("open read-only, so nothing was written"));
+        assert_eq!(explain("The disc is full".into()), "The disc is full");
+    }
 
     /// The job file says what the writer expects (same names and shapes).
     #[test]

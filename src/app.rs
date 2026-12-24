@@ -2959,12 +2959,19 @@ impl App {
                     self.show_sp_help = true;
                 }
             });
-        ui.label(RichText::new("Hi-MD format: plays on Hi-MD players only").size(10.5).color(AMBER));
+        if self.himd_mode == HimdMode::Mp3 {
+            ui.label(RichText::new("MP3 plays on newer Hi-MD recorders only").size(10.5).color(AMBER)).on_hover_text(
+                "Only Hi-MD recorders from about 2005 on (such as the MZ-RH10, MZ-NH1 and MZ-RH1) play MP3. \
+                 Older ones, like the MZ-NH700, list MP3 tracks but can't play them: send to those in PCM or an ATRAC format.",
+            );
+        } else {
+            ui.label(RichText::new("Hi-MD format: plays on Hi-MD players only").size(10.5).color(AMBER));
+        }
         let note = ui.add(egui::Label::new(RichText::new(self.himd_mode.note()).size(11.0).color(DIM)).wrap());
         if self.himd_mode == HimdMode::Mp3 {
             note.on_hover_text(
                 "MP3 files are copied onto the disc as they are, with no conversion, so nothing is lost and it's quick. \
-                 No administrator permission is needed, and it works on Windows, Mac and Linux. Other kinds of file are left out: send them in PCM or an ATRAC format (Windows).",
+                 No administrator permission is needed. On Linux it only works if the disc isn't opened read-only (this is being worked on). Other kinds of file are left out: send them in PCM or an ATRAC format (Windows).",
             );
         }
         // PCM and MP3 tracks already follow on without a gap.
@@ -3501,7 +3508,7 @@ impl App {
                      Hi-MD writing is new and hasn't been tried on every recorder yet, so try it first with a disc whose music you have elsewhere."
                 } else {
                     "Disc Harbor can show what's on this disc, rename it and its tracks, and put MP3 files on it as they are (\"MP3 as is\"): \
-                     Hi-MD recorders play MP3 themselves and MP3s aren't signed, so this works on any computer. \
+                     MP3s aren't signed, so this needs no Windows, but Linux often opens the disc read-only, which stops it (this is being worked on). \
                      PCM and the ATRAC formats are signed with the recorder's own commands, which Disc Harbor sends through Windows, so those need Windows for now. \
                      A standard MiniDisc (not formatted as Hi-MD) puts the recorder in Net MD mode, which works everywhere."
                 };
@@ -4594,10 +4601,10 @@ impl App {
                     ui.label("- See the disc: title, tracks, groups, times and free space.\n- Record music from MP3, FLAC, WAV, OGG or M4A in SP.\n- LP2 / LP4 with the built-in open-source encoder (atracdenc), or from files that are already ATRAC.\n- Gapless albums: tracks that follow on in an album play straight through, with no gap or click (the \"Gapless albums\" switch under the record mode).\n- Rename the disc and tracks, delete, move, group, erase.\n- Play, pause, stop, skip and eject.\n- Copy tracks back to the computer (Sony MZ-RH1 only - other recorders block this).\n- Rip CDs into My Music (Windows): open the \"Add\" tab; ripping carries on while you use the rest of the app. Titles and covers are looked up online, tracks are saved as FLAC or WAV with their titles and cover, and \"Rip and send\" records them onto the disc straight after.");
                     ui.add_space(8.0);
                     ui.label(RichText::new("Not supported").strong().size(15.0));
-                    ui.label("- Writing PCM and ATRAC to Hi-MD discs on macOS and Linux (Windows only for now; \"MP3 as is\" and renaming work everywhere).\n- Copying protected tracks off Hi-MD discs.\n- Old protected music libraries (OpenMG) from the original software.");
+                    ui.label("- Writing PCM and ATRAC to Hi-MD discs on macOS and Linux (Windows only for now). \"MP3 as is\" doesn't need Windows, but on Linux the disc is often opened read-only, which stops it; this is being worked on.\n- Copying protected tracks off Hi-MD discs.\n- Old protected music libraries (OpenMG) from the original software.");
                     ui.add_space(8.0);
                     ui.label(RichText::new("Hi-MD discs").strong().size(15.0));
-                    ui.label("A Hi-MD recorder with a Hi-MD disc (or a disc formatted as Hi-MD) shows up in Windows as a drive, and gets its own tab here. Disc Harbor writes PCM, ATRAC3plus, LP2 and LP4 tracks straight onto it, and MP3 files exactly as they are (\"MP3 as is\": Hi-MD recorders play MP3 themselves, so nothing is converted or lost, and Windows doesn't ask for an administrator).");
+                    ui.label("A Hi-MD recorder with a Hi-MD disc (or a disc formatted as Hi-MD) shows up in Windows as a drive, and gets its own tab here. Disc Harbor writes PCM, ATRAC3plus, LP2 and LP4 tracks straight onto it, and MP3 files exactly as they are (\"MP3 as is\": nothing is converted or lost, and Windows doesn't ask for an administrator). Only newer Hi-MD recorders (from about 2005, such as the MZ-RH10, MZ-NH1 and MZ-RH1) play MP3; older ones like the MZ-NH700 list MP3 tracks but can't play them.");
                     ui.label("Web MiniDisc Pro talks about \"restricted\" and \"unrestricted\" Hi-MD modes. Disc Harbor uses neither: it uses full Hi-MD access without exploits, the same approach as ElectronWMD. The recorder stays a normal Windows drive, and Sony's sign-in for the disc goes through Windows' own disc commands. Writing is not limited the way restricted mode is, and there is no firmware trick to load, no Zadig and no special \"HiMD\" USB device (VID 5341). Windows asks once for permission (admin) when a batch is written.");
                     ui.label("Safety: before each change, a copy of the disc's track list is kept on this computer. If the recorder can't be asked to sign the change, the disc is put back the way it was. Every Hi-MD write and erase is noted in a log, which helps work out any problem.");
                     if let Some(dir) = crate::himd_write::safety_dir() {
