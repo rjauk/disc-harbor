@@ -23,9 +23,15 @@ SP needs nothing extra.
 What works on Linux
 -------------------
 Everything except the Windows-only parts: recording another app's sound
-(record from a line-in or USB deck instead), the "Set up USB driver" button
-(the permission rule does that job) and writing to Hi-MD discs (viewing
-them works when the disc shows up as a drive).
+(record from a line-in or USB deck instead) and the "Set up USB driver"
+button (the permission rule does that job).
+
+Hi-MD discs (new on Linux): viewing, renaming, and writing PCM, ATRAC and
+MP3 tracks work when the disc shows up as a drive. The permission rule
+also covers Hi-MD recorders; without it, Linux asks for your password when
+a batch is written. If the disc was mounted read-only, Disc Harbor asks for
+your password to make it writable. Try Hi-MD writing first with a disc
+whose music you have elsewhere.
 
 Your settings and the saved list of your music are kept in
 ~/.config/DiscHarbor.

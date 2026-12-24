@@ -34,7 +34,7 @@ case "${answer:-y}" in
     [Yy]*)
         sudo install -m 644 "$here/60-disc-harbor.rules" "$rules"
         sudo udevadm control --reload-rules
-        sudo udevadm trigger --subsystem-match=usb
+        sudo udevadm trigger --subsystem-match=usb --subsystem-match=block
         echo "Done. Unplug the recorder and plug it in again if it's connected."
         ;;
     *)

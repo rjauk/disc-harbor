@@ -96,13 +96,14 @@ impl HimdMode {
     }
     /// Can this format be written on this computer? MP3s only need the
     /// disc's files (they aren't signed), so they work everywhere; the
-    /// others need the recorder's signing commands, sent through Windows.
+    /// others need the recorder's signing commands, which Disc Harbor sends
+    /// on Windows and Linux.
     pub fn writable_here(self) -> bool {
-        self == HimdMode::Mp3 || cfg!(target_os = "windows")
+        self == HimdMode::Mp3 || cfg!(any(target_os = "windows", target_os = "linux"))
     }
-    /// The format to start with: on Windows PCM; elsewhere the one that can be written.
+    /// The format to start with: PCM where it can be written, otherwise MP3.
     pub fn first_choice() -> HimdMode {
-        if cfg!(target_os = "windows") { HimdMode::Pcm } else { HimdMode::Mp3 }
+        if HimdMode::Pcm.writable_here() { HimdMode::Pcm } else { HimdMode::Mp3 }
     }
 }
 
@@ -233,7 +234,7 @@ pub enum BatchError {
 // ---------------------------------------------------------------------------
 // Talking to the writer: a job file in, a result file and progress lines out.
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum Action {
     Write,
@@ -244,7 +245,7 @@ enum Action {
     NeedsFinishing,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct Job<'a> {
     action: Action,
     root: &'a Path,
@@ -315,22 +316,33 @@ impl Drop for Files {
 /// progress lines; `cancelled(i)` is passed on through the cancel file.
 fn run(job: Job, progress: &mut dyn FnMut(usize, f32), cancelled: &dyn Fn(usize) -> bool) -> Result<Outcome, String> {
     let helper = helper_path().ok_or(MISSING)?;
-    run_at(&helper, job, progress, cancelled)
+    run_at(&helper, None, job, progress, cancelled)
 }
 
-fn run_at(helper: &Path, mut job: Job, progress: &mut dyn FnMut(usize, f32), cancelled: &dyn Fn(usize) -> bool) -> Result<Outcome, String> {
+/// Run `helper` (through `via`, e.g. pkexec, when given) on a job.
+fn run_at(helper: &Path, via: Option<&str>, mut job: Job, progress: &mut dyn FnMut(usize, f32), cancelled: &dyn Fn(usize) -> bool) -> Result<Outcome, String> {
     use std::io::BufRead;
     let files = Files::new();
     job.cancel_file = Some(files.cancel.clone());
     std::fs::write(&files.job, serde_json::to_vec(&job).unwrap_or_default()).map_err(|e| format!("Couldn't write a temporary file: {e}"))?;
-    let mut cmd = std::process::Command::new(helper);
+    let mut cmd = match via {
+        Some(v) => {
+            let mut c = std::process::Command::new(v);
+            c.arg(helper);
+            c
+        }
+        None => std::process::Command::new(helper),
+    };
     cmd.arg(&files.job).arg(&files.result).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = cmd.spawn().map_err(|e| format!("Couldn't start the Hi-MD writer: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| match via {
+        Some(v) => format!("Couldn't ask for your password ({v}: {e}). Run install.sh from the Disc Harbor download again and add the permission rule, then plug the recorder in again."),
+        None => format!("Couldn't start the Hi-MD writer: {e}"),
+    })?;
     let mut told = 0usize;
     files.note_cancelled(job.tracks.len(), cancelled, &mut told);
     if let Some(out) = child.stdout.take() {
@@ -344,14 +356,31 @@ fn run_at(helper: &Path, mut job: Job, progress: &mut dyn FnMut(usize, f32), can
             files.note_cancelled(job.tracks.len(), cancelled, &mut told);
         }
     }
-    let _ = child.wait();
+    let status = child.wait();
+    // pkexec: 126 = the password prompt was dismissed, 127 = not authorised.
+    if via.is_some() && !files.result.exists() {
+        if let Ok(Some(126 | 127)) = status.as_ref().map(|s| s.code()) {
+            return Err("Writing to the Hi-MD disc was cancelled (the computer asked for your password and it wasn't given).".into());
+        }
+    }
     files.outcome()
 }
+
+/// Run the writer as root: Linux asks for the person's password (pkexec).
+/// Progress lines still come back.
+#[cfg(target_os = "linux")]
+fn run_elevated(job: Job, progress: &mut dyn FnMut(usize, f32), cancelled: &dyn Fn(usize) -> bool) -> Result<Outcome, String> {
+    let helper = helper_path().ok_or(MISSING)?;
+    run_at(&helper, Some("pkexec"), job, progress, cancelled)
+}
+
+/// What the person sees while the system asks for permission.
+pub const ASKS: &str = if cfg!(target_os = "windows") { "Windows asks for permission" } else { "the computer asks for your password" };
 
 /// Run the writer with admin rights (Windows asks first). No progress lines
 /// come back this way; cancelled tracks are still passed on.
 #[cfg(target_os = "windows")]
-fn run_elevated(mut job: Job, cancelled: &dyn Fn(usize) -> bool) -> Result<Outcome, String> {
+fn run_elevated(mut job: Job, _progress: &mut dyn FnMut(usize, f32), cancelled: &dyn Fn(usize) -> bool) -> Result<Outcome, String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
@@ -405,7 +434,7 @@ fn explain(e: String) -> String {
     if e.contains("os error 30") || e.to_lowercase().contains("read-only file system") {
         return format!(
             "{e}. This computer has the Hi-MD disc open read-only, so nothing was written. \
-             Writing to Hi-MD discs on Linux is still being worked on; for now, use Windows to put tracks on the disc."
+             If the disc's record-protect tab is open, slide it closed, then plug the recorder in again."
         );
     }
     e
@@ -420,12 +449,37 @@ fn as_batch(r: Result<Outcome, String>) -> Result<Vec<Option<String>>, BatchErro
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn as_plain(r: Result<Outcome, String>) -> Result<Vec<Option<String>>, String> {
     match as_batch(r) {
         Ok(v) => Ok(v),
-        Err(BatchError::NeedsAdmin) => Err("Windows refused access to the recorder even with permission.".into()),
+        Err(BatchError::NeedsAdmin) => Err(REFUSED.into()),
         Err(BatchError::Failed(e)) => Err(e),
+    }
+}
+
+const REFUSED: &str = if cfg!(target_os = "windows") {
+    "Windows refused access to the recorder even with permission."
+} else {
+    "The computer refused access to the recorder even with your password."
+};
+
+/// Run a job; if the system wants more rights for it, ask (Windows, Linux).
+fn run_asking(job: Job, progress: &mut dyn FnMut(usize, f32)) -> Result<Vec<Option<String>>, String> {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        let again = job.clone();
+        match as_batch(run(job, progress, &|_| false)) {
+            Err(BatchError::NeedsAdmin) => as_plain(run_elevated(again, progress, &|_| false)),
+            Err(BatchError::Failed(e)) => Err(e),
+            Ok(v) => Ok(v),
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    match as_batch(run(job, progress, &|_| false)) {
+        Err(BatchError::NeedsAdmin) => Err(REFUSED.into()),
+        Err(BatchError::Failed(e)) => Err(e),
+        Ok(v) => Ok(v),
     }
 }
 
@@ -436,11 +490,12 @@ pub fn write_batch(root: &Path, tracks: &[Prepared], progress: &mut dyn FnMut(us
     as_batch(run(job, progress, cancelled)).map(track_results)
 }
 
-/// The same, with admin rights (Windows asks first).
-#[cfg(target_os = "windows")]
-pub fn write_batch_elevated(root: &Path, tracks: &[Prepared], cancelled: &dyn Fn(usize) -> bool) -> Result<Vec<Result<(), String>>, String> {
+/// The same, with more rights (Windows asks for permission, Linux for the
+/// person's password).
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub fn write_batch_elevated(root: &Path, tracks: &[Prepared], progress: &mut dyn FnMut(usize, f32), cancelled: &dyn Fn(usize) -> bool) -> Result<Vec<Result<(), String>>, String> {
     let job = Job { tracks, ..Job::new(Action::Write, root) };
-    as_plain(run_elevated(job, cancelled)).map(track_results)
+    as_plain(run_elevated(job, progress, cancelled)).map(track_results)
 }
 
 /// Erase every track on the disc. Other files stored on the disc are kept.
@@ -448,9 +503,9 @@ pub fn wipe(root: &Path) -> Result<(), BatchError> {
     as_batch(run(Job::new(Action::Wipe, root), &mut |_, _| {}, &|_| false)).map(|_| ())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub fn wipe_elevated(root: &Path) -> Result<(), String> {
-    as_plain(run_elevated(Job::new(Action::Wipe, root), &|_| false)).map(|_| ())
+    as_plain(run_elevated(Job::new(Action::Wipe, root), &mut |_, _| {}, &|_| false)).map(|_| ())
 }
 
 /// Ask the recorder to confirm (sign) the disc as it is now.
@@ -458,9 +513,23 @@ pub fn finish_disc(root: &Path) -> Result<(), BatchError> {
     as_batch(run(Job::new(Action::Finish, root), &mut |_, _| {}, &|_| false)).map(|_| ())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub fn finish_disc_elevated(root: &Path) -> Result<(), String> {
-    as_plain(run_elevated(Job::new(Action::Finish, root), &|_| false)).map(|_| ())
+    as_plain(run_elevated(Job::new(Action::Finish, root), &mut |_, _| {}, &|_| false)).map(|_| ())
+}
+
+/// The more-rights versions aren't available on this system.
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub fn write_batch_elevated(_: &Path, _: &[Prepared], _: &mut dyn FnMut(usize, f32), _: &dyn Fn(usize) -> bool) -> Result<Vec<Result<(), String>>, String> {
+    Err(REFUSED.into())
+}
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub fn wipe_elevated(_: &Path) -> Result<(), String> {
+    Err(REFUSED.into())
+}
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub fn finish_disc_elevated(_: &Path) -> Result<(), String> {
+    Err(REFUSED.into())
 }
 
 /// The recorder didn't confirm the last change to this disc.
@@ -474,21 +543,13 @@ pub fn needs_finishing(root: &Path) -> bool {
 /// Rename the disc (only the track list changes; no signing needed).
 pub fn rename_disc(root: &Path, title: &str) -> Result<(), String> {
     let job = Job { title, ..Job::new(Action::RenameDisc, root) };
-    match as_batch(run(job, &mut |_, _| {}, &|_| false)) {
-        Ok(_) => Ok(()),
-        Err(BatchError::NeedsAdmin) => Err("Windows refused access to the disc".into()),
-        Err(BatchError::Failed(e)) => Err(e),
-    }
+    run_asking(job, &mut |_, _| {}).map(|_| ())
 }
 
 /// Rename the track at this position in the play order.
 pub fn rename_track(root: &Path, pos: usize, title: &str) -> Result<(), String> {
     let job = Job { title, pos, ..Job::new(Action::RenameTrack, root) };
-    match as_batch(run(job, &mut |_, _| {}, &|_| false)) {
-        Ok(_) => Ok(()),
-        Err(BatchError::NeedsAdmin) => Err("Windows refused access to the disc".into()),
-        Err(BatchError::Failed(e)) => Err(e),
-    }
+    run_asking(job, &mut |_, _| {}).map(|_| ())
 }
 
 /// Where the Hi-MD writer keeps its log and backups.
@@ -566,9 +627,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dh-himd-talk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let none = |_: usize| false;
-        let r = run_at(&writer, Job::new(Action::NeedsFinishing, &dir), &mut |_, _| {}, &none);
+        let r = run_at(&writer, None, Job::new(Action::NeedsFinishing, &dir), &mut |_, _| {}, &none);
         assert!(matches!(r, Ok(Outcome::Answer(false))));
-        let r = run_at(&writer, Job { title: "New name", ..Job::new(Action::RenameDisc, &dir) }, &mut |_, _| {}, &none);
+        let r = run_at(&writer, None, Job { title: "New name", ..Job::new(Action::RenameDisc, &dir) }, &mut |_, _| {}, &none);
         assert!(matches!(r, Ok(Outcome::Failed(ref e)) if e.contains("No Hi-MD disc")), "{:?}", r.as_ref().err());
         let _ = std::fs::remove_dir_all(&dir);
     }

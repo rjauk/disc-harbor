@@ -14,6 +14,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod crypto;
+mod mounts;
 mod mp3;
 mod scsi;
 mod write;
@@ -107,9 +108,40 @@ fn plain(r: Result<(), String>) -> Outcome {
     }
 }
 
+/// Linux: a disc mounted read-only can't be written. As root (started through
+/// pkexec) ask Linux to make it writable; otherwise ask Disc Harbor to start
+/// the writer again that way. None = carry on.
+#[cfg(target_os = "linux")]
+fn make_writable(root: &std::path::Path) -> Option<Outcome> {
+    let m = mounts::mount_of(root).filter(|m| m.ro)?;
+    if unsafe { libc::geteuid() } != 0 {
+        write::log(&format!("{} is mounted read-only; asking to run as root", m.point.display()));
+        return Some(Outcome::NeedsAdmin);
+    }
+    match mounts::remount_rw(&m.point) {
+        Ok(()) => {
+            write::log(&format!("{} was mounted read-only; made it writable", m.point.display()));
+            None
+        }
+        Err(e) => {
+            write::log(&format!("{} is mounted read-only and remounting failed: {e}", m.point.display()));
+            Some(Outcome::Failed(format!(
+                "The Hi-MD disc is mounted read-only and Linux wouldn't make it writable ({e}). \
+                 If the disc's record-protect tab is open, slide it closed, then plug the recorder in again."
+            )))
+        }
+    }
+}
+
 fn run(job: Job) -> Outcome {
     if let Some(dir) = job.safety_dir.clone() {
         write::set_safety_dir(dir);
+    }
+    #[cfg(target_os = "linux")]
+    if !matches!(job.action, Action::NeedsFinishing) {
+        if let Some(o) = make_writable(&job.root) {
+            return o;
+        }
     }
     match job.action {
         Action::NeedsFinishing => Outcome::Answer(write::needs_finishing(&job.root)),
@@ -148,11 +180,19 @@ fn main() {
         eprintln!("usage: disc-harbor-himd <job.json> <result.json>");
         std::process::exit(2);
     };
-    let outcome = match std::fs::read(job_file).ok().and_then(|b| serde_json::from_slice::<Job>(&b).ok()) {
+    let job = std::fs::read(job_file).ok().and_then(|b| serde_json::from_slice::<Job>(&b).ok());
+    #[cfg(target_os = "linux")]
+    let safety = job.as_ref().and_then(|j| j.safety_dir.clone());
+    let outcome = match job {
         Some(job) => run(job),
         None => Outcome::Failed("The Hi-MD writer couldn't read its job.".into()),
     };
     let failed = matches!(outcome, Outcome::Failed(_));
     let _ = std::fs::write(result_file, serde_json::to_vec(&outcome).unwrap_or_default());
+    // Started as root for the person (pkexec): hand back the log and backups.
+    #[cfg(target_os = "linux")]
+    if let (Some(uid), Some(dir)) = (mounts::as_root_for(), safety) {
+        mounts::give_back(&dir, uid);
+    }
     std::process::exit(if failed { 1 } else { 0 });
 }

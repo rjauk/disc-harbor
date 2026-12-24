@@ -1,6 +1,7 @@
 # Lets the person signed in use MiniDisc recorders over USB, for Disc Harbor.
 # Installed by install.sh into /etc/udev/rules.d/ (it asks first). One rule
-# per Net MD recorder Disc Harbor knows (Sony, Aiwa, Sharp, Panasonic, Kenwood).
+# per Net MD recorder Disc Harbor knows (Sony, Aiwa, Sharp, Panasonic, Kenwood),
+# and one per Hi-MD recorder for its disc commands (at the end).
 
 # Sharp IM-MT899H
 SUBSYSTEM=="usb", ATTR{idVendor}=="04dd", ATTR{idProduct}=="7202", TAG+="uaccess"
@@ -94,3 +95,34 @@ SUBSYSTEM=="usb", ATTR{idVendor}=="0b28", ATTR{idProduct}=="1004", TAG+="uaccess
 SUBSYSTEM=="usb", ATTR{idVendor}=="04da", ATTR{idProduct}=="23b3", TAG+="uaccess"
 # Panasonic SJ-MR270
 SUBSYSTEM=="usb", ATTR{idVendor}=="04da", ATTR{idProduct}=="23b6", TAG+="uaccess"
+
+# Hi-MD recorders in Hi-MD mode show up as a disk. Writing PCM and ATRAC
+# tracks needs the recorder's own disc commands, sent to that disk device;
+# this lets the person signed in send them without a password.
+# (From Disc Harbor's list of Hi-MD recorders.)
+# Sony MZ-NH1
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="017f", TAG+="uaccess"
+# Sony MZ-NH3D
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0181", TAG+="uaccess"
+# Sony MZ-NH900
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0183", TAG+="uaccess"
+# Sony MZ-NH700/NH800
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0185", TAG+="uaccess"
+# Sony MZ-NH600
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0187", TAG+="uaccess"
+# Sony LAM
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="018b", TAG+="uaccess"
+# Sony MZ-DH10P
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="01ea", TAG+="uaccess"
+# Sony MZ-RH10
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="021a", TAG+="uaccess"
+# Sony MZ-RH910
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="021c", TAG+="uaccess"
+# Sony CMT-AH10
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="022d", TAG+="uaccess"
+# Sony DS-HMD1
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="023d", TAG+="uaccess"
+# Sony MZ-RH1
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0287", TAG+="uaccess"
+# Buffalo MD-HUSB
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="0411", ATTRS{idProduct}=="007f", TAG+="uaccess"
