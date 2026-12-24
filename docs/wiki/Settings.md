@@ -1,0 +1,43 @@
+# Settings
+
+Open **Settings** at the top right. Changes are saved as you make them.
+
+## Music folders
+
+The folders shown in My Music. **Remove** stops showing one (nothing is deleted). Add folders on [My Music](My-Music)'s **Add** tab. Single files added by hand are counted here, with **Remove them**.
+
+## Saved library
+
+Disc Harbor remembers your music between runs.
+
+- **Check the music folders for changes every time the app starts**: off is best for large libraries; the folders are then only read when you press Rescan.
+- **Suggest a rescan when the last one is more than N days old**.
+- **Re-read all music**: forget the saved library and read every file's tags again.
+
+## Ripping CDs
+
+(Windows only for now.) Where ripped CDs are saved (**Change...**), the **File names** pattern, the **Format** (FLAC or WAV), **Read every part of the CD twice to catch read errors**, **Also save the cover as a picture next to the tracks**, and **Eject the CD when ripping is done**. See [Ripping CDs](Ripping-CDs).
+
+## Track titles
+
+**Title tracks as "Artist - Title"**: the titles written to the disc include the artist. Handy for mixes and compilations.
+
+## Long play (LP2 / LP4)
+
+LP2 and LP4 are encoded with atracdenc, which comes with Disc Harbor on Windows and Linux. This section says which encoder is in use. **Use a different encoder program** lets you choose another atracdenc (**Browse...**), and **Use built-in** goes back to the included one.
+
+If no encoder is found, hover over the message for how to get one. On Windows, LP2/LP4 also needs Microsoft's free Visual C++ Redistributable (x86); a link appears if it's missing.
+
+## This computer (Windows)
+
+Install Disc Harbor on this computer (Start menu and, if you like, desktop shortcut), open the installed copy, or **Uninstall...**. See [Installing and updating](Installing-and-updating).
+
+## Updates
+
+- **Tell me when a new version of Disc Harbor is out**: looks at the Disc Harbor page on GitHub once a day. Nothing about you or your music is sent.
+- **Check now** looks straight away.
+- **Update to X...** opens the update window with **Update now** (Windows and Linux). See [Updates](Installing-and-updating#updates).
+
+## Support Disc Harbor
+
+Disc Harbor is free. **Buy me a coffee** if you'd like to support it.

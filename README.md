@@ -9,6 +9,7 @@ Windows · Linux · (macOS paused for now)</p>
 <p align="center">
   <a href="https://github.com/rjauk/disc-harbor/releases/latest"><b>⬇ Download the latest release</b></a> ·
   <a href="#getting-started">Getting started</a> ·
+  <a href="https://github.com/rjauk/disc-harbor/wiki"><b>📖 User guide</b></a> ·
   <a href="#reporting-bugs-and-asking-for-features">Report a bug or ask for a feature</a> ·
   <a href="https://buymeacoffee.com/rjauk">☕ Buy me a coffee</a>
 </p>
@@ -64,7 +65,7 @@ Get the file for your computer from the **[latest release](https://github.com/rj
 - **Mac**: open the `.dmg` and drag **Disc Harbor** to **Applications**. The first time, right-click (or Control-click) it in Applications and choose **Open**, then **Open** again; on newer macOS you may need **System Settings › Privacy & Security › Open Anyway**.
 - **Linux**: unpack the download (`tar -xzf disc-harbor-*.tar.gz`) and run **`./install.sh`** in the new folder. It installs Disc Harbor for you, adds it to the applications menu and offers to add the USB permission rule recorders need (it asks for your password once).
 
-Each download has a **Read me** with more detail.
+Each download has a **Read me** with more detail, and the **[user guide](https://github.com/rjauk/disc-harbor/wiki)** on the wiki explains every feature step by step.
 
 ### 2. Add your music
 
