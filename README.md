@@ -4,7 +4,7 @@
 
 <p align="center"><b>A modern music manager for MiniDisc recorders</b><br>
 Send your music to Net MD recorders, name discs from MusicBrainz, rip CDs, record records and tapes, and tidy your music library.<br>
-Windows · macOS · Linux</p>
+Windows · Linux · (macOS paused for now)</p>
 
 <p align="center">
   <a href="https://github.com/rjauk/disc-harbor/releases/latest"><b>⬇ Download the latest release</b></a> ·
@@ -27,10 +27,13 @@ Get the file for your computer from the **[latest release](https://github.com/rj
 | Computer | File | |
 |---|---|---|
 | Windows 10 or 11 | `DiscHarbor-<version>-windows-x64.zip` | Everything works, LP2/LP4 encoder included |
-| Mac, macOS 11 or newer (Apple silicon or Intel) | `DiscHarbor-<version>-macos.dmg` | LP2/LP4 needs atracdenc installed |
 | Linux, 64-bit (Ubuntu 22.04 or newer, and similar) | `disc-harbor-<version>-linux-x86_64.tar.gz` | LP2/LP4 needs atracdenc installed |
+| Mac, macOS 11 or newer (Apple silicon or Intel) | `DiscHarbor-<version>-macos.dmg` | **Paused for now** (see below) |
 
 `SHA256SUMS.txt` on the same page lets you check a download arrived intact.
+
+> [!NOTE]
+> **The Mac version is temporarily removed from new releases** because of problems on GitHub's side: GitHub's build service kept having no Mac free to build on, which held up whole releases. New releases are Windows and Linux only for now, while those get the attention. The last Mac download is in [Disc Harbor 0.1.2](https://github.com/rjauk/disc-harbor/releases/tag/v0.1.2). The Mac version will come back once GitHub has Macs available again.
 
 ## What it does
 

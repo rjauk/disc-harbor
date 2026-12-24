@@ -1,11 +1,16 @@
-# Builds Disc Harbor for Windows, Linux and macOS on GitHub's computers.
+# Builds Disc Harbor for Windows and Linux on GitHub's computers.
 #
-# - Every push and pull request: the three builds run, so a change that
-#   breaks one system shows up straight away (the packages are kept for a
-#   few days under the run's "Artifacts").
+# - Every push and pull request: the builds run, so a change that breaks
+#   one system shows up straight away (the packages are kept for a few days
+#   under the run's "Artifacts").
 # - A version tag (e.g. "v0.2.0", matching Cargo.toml's version): the same,
-#   then a GitHub Release is drafted with the three downloads attached.
+#   then a GitHub Release is drafted with the downloads attached.
 #   Check it and press "Publish release" on the Releases page.
+#
+# macOS is paused for now: GitHub kept cancelling the Mac build because it
+# had no Mac free ("not acquired by Runner ... capacity constraints"), which
+# blocked whole releases. It only runs when started by hand: Actions ›
+# Build and release › Run workflow, with "Also build for macOS" ticked.
 #
 # See packaging/DISTRIBUTING.md.
 
@@ -17,6 +22,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos:
+        description: "Also build for macOS (paused by default: GitHub is short of Macs)"
+        type: boolean
+        default: false
 
 # Builds only read the code; only the release job (below) may write.
 permissions:
@@ -74,6 +84,8 @@ jobs:
 
   macos:
     name: macOS (Apple silicon + Intel)
+    # Paused (see the top of this file): only when started by hand.
+    if: ${{ inputs.macos == true }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -92,7 +104,8 @@ jobs:
   release:
     name: Draft the GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, linux, macos]
+    # macOS isn't listed while it's paused, so a missing Mac can't block a release.
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
