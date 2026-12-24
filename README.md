@@ -27,7 +27,7 @@ Get the file for your computer from the **[latest release](https://github.com/rj
 | Computer | File | |
 |---|---|---|
 | Windows 10 or 11 | `DiscHarbor-<version>-windows-x64.zip` | Everything works, LP2/LP4 encoder included |
-| Linux, 64-bit (Ubuntu 22.04 or newer, and similar) | `disc-harbor-<version>-linux-x86_64.tar.gz` | LP2/LP4 needs atracdenc installed |
+| Linux, 64-bit (Ubuntu 22.04 or newer, and similar) | `disc-harbor-<version>-linux-x86_64.tar.gz` | LP2/LP4 encoder included, Hi-MD writing new |
 | Mac, macOS 11 or newer (Apple silicon or Intel) | `DiscHarbor-<version>-macos.dmg` | **Paused for now** (see below) |
 
 `SHA256SUMS.txt` on the same page lets you check a download arrived intact.
@@ -44,7 +44,7 @@ Get the file for your computer from the **[latest release](https://github.com/rj
 - **Record records and tapes** from a line-in or USB deck, cut into tracks at the gaps (or to the album's track lengths), and named, even by their sound (AcoustID).
 - **Clean up your library**: fix garbled text and messy names, find albums and covers, merge duplicate artists, sort files into Artist \ Album folders, and tidy empty folders. Nothing changes until you press Apply, and everything can be undone.
 - **Edit tags**, one track or a whole album, with quick fixes for titles copied from file names, and mark compilations.
-- **Hi-MD discs** (Hi-MD recorders in Hi-MD mode): see what's on them, and on Windows write PCM, ATRAC3plus, LP2 and LP4 tracks to them, rename and erase. This is done by Disc Harbor's Hi-MD writer, a small separate program included in every download (see [LICENSES.md](LICENSES.md)). Hi-MD writing is new, so try it first with a disc whose music you have elsewhere.
+- **Hi-MD discs** (Hi-MD recorders in Hi-MD mode): see what's on them, and on Windows and Linux write PCM, ATRAC3plus, LP2 and LP4 tracks to them (and MP3 files as they are), rename and erase. This is done by Disc Harbor's Hi-MD writer, a small separate program included in every download (see [LICENSES.md](LICENSES.md)). Hi-MD writing is new, so try it first with a disc whose music you have elsewhere.
 
 | | |
 |---|---|
@@ -83,7 +83,7 @@ No recorder to hand? Press **Try demo disc** to try everything with a pretend on
 
 Select tracks (or a whole album) on the left, choose **SP** (best quality), **LP2** (2× the music) or **LP4** (4×) in the middle, and press **Send** or drag them onto the disc. The bar under the disc shows how much will fit. Rename tracks and the disc with **Rename**, or use **Name from album...** for discs recorded without titles.
 
-> LP2 and LP4 need the free *atracdenc* encoder. It's built into the Windows version. On a Mac or Linux, install it (see the Read me) and Disc Harbor finds it by itself.
+> LP2 and LP4 need the free *atracdenc* encoder. It comes with the Windows and Linux versions. On a Mac, install it (see the Read me) and Disc Harbor finds it by itself.
 
 ### Recorders
 
@@ -132,7 +132,7 @@ target/release/disc-harbor
 
 Disc Harbor is free software under the **GNU General Public License, version 3 or later** ([LICENSE](LICENSE)). It comes with **no warranty**.
 
-It's built with many open-source libraries, each under its own licence. They're listed, with their licence texts, in [licenses/THIRD-PARTY-LICENSES.txt](licenses/THIRD-PARTY-LICENSES.txt), included in every download. The Windows version carries the [atracdenc](https://github.com/dcherednik/atracdenc) encoder (LGPL-2.1); its source is attached to every release. Hi-MD support builds on [himd-js](https://github.com/asivery/himd-js) and the linux-minidisc project; the Hi-MD writer that's ported from himd-js is a separate program in every download, `disc-harbor-himd`, under GPL-2.0-only ([`himd-writer/`](himd-writer)), and Net MD on the [minidisc](https://github.com/G2-Games/minidisc-rs) library, both of which build on [netmd-js](https://github.com/cybercase/netmd-js) and Web MiniDisc. See [LICENSES.md](LICENSES.md) for the details.
+It's built with many open-source libraries, each under its own licence. They're listed, with their licence texts, in [licenses/THIRD-PARTY-LICENSES.txt](licenses/THIRD-PARTY-LICENSES.txt), included in every download. The Windows and Linux versions carry the [atracdenc](https://github.com/dcherednik/atracdenc) encoder (LGPL-2.1); its source is attached to every release. Hi-MD support builds on [himd-js](https://github.com/asivery/himd-js) and the linux-minidisc project; the Hi-MD writer that's ported from himd-js is a separate program in every download, `disc-harbor-himd`, under GPL-2.0-only ([`himd-writer/`](himd-writer)), and Net MD on the [minidisc](https://github.com/G2-Games/minidisc-rs) library, both of which build on [netmd-js](https://github.com/cybercase/netmd-js) and Web MiniDisc. See [LICENSES.md](LICENSES.md) for the details.
 
 MiniDisc, Net MD, Hi-MD, ATRAC and Walkman are trademarks of Sony. Disc Harbor is an independent project and is not made or endorsed by Sony. Album details come from [MusicBrainz](https://musicbrainz.org) and covers from the [Cover Art Archive](https://coverartarchive.org).
 

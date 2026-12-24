@@ -2,6 +2,10 @@
 # Removes Disc Harbor. Your music is never touched; your settings and the
 # saved list of your music stay in ~/.config/DiscHarbor unless you say so.
 set -euo pipefail
+# The atracdenc encoder goes too, if Disc Harbor put it there.
+if [ -f "$HOME/.local/bin/.atracdenc-from-disc-harbor" ]; then
+    rm -f "$HOME/.local/bin/atracdenc" "$HOME/.local/bin/.atracdenc-from-disc-harbor"
+fi
 rm -f "$HOME/.local/bin/disc-harbor" \
       "$HOME/.local/bin/disc-harbor-himd" \
       "$HOME/.local/share/applications/disc-harbor.desktop" \

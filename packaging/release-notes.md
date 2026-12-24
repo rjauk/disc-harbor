@@ -38,4 +38,4 @@ Each download has a **Read me** with the details. `SHA256SUMS.txt` lets you chec
 
 LP2/LP4 is built in on Windows; on Linux it needs the free atracdenc encoder installed (see the Read me). SP works everywhere. Hi-MD discs can be viewed everywhere and written to on Windows (MP3 as is also needs no Windows, but Linux usually opens the disc read-only for now), by Disc Harbor's Hi-MD writer (`disc-harbor-himd`), a small separate program in every download with its own licence, GPL-2.0-only (see [LICENSES.md](https://github.com/rjauk/disc-harbor/blob/main/LICENSES.md)). Hi-MD writing is new: try it first with a disc whose music you have elsewhere.
 
-`atracdenc-0.2.3-source.tar.xz` is the source code of the atracdenc encoder carried in the Windows download (LGPL-2.1).
+`atracdenc-0.2.3-source.tar.xz` is the source code of the atracdenc encoder carried in the Windows and Linux downloads (LGPL-2.1).

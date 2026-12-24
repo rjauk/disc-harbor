@@ -13,7 +13,17 @@ const ALBUM_TIP: &str = "Say which album it is and the tracks are cut to its tra
 
 /// A small "ⓘ" that shows `tip` when pointed at.
 pub(in crate::app) fn info(ui: &mut egui::Ui, tip: &str) {
-    ui.label(RichText::new("ⓘ").size(12.0).color(DIM)).on_hover_text(tip);
+    info_icon(ui, DIM).on_hover_text(tip);
+}
+
+/// A small circled "i", drawn rather than typed: not every computer's fonts
+/// have the "ⓘ" character (Linux often shows an empty box instead).
+pub(in crate::app) fn info_icon(ui: &mut egui::Ui, color: egui::Color32) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.circle_stroke(rect.center(), 5.5, egui::Stroke::new(1.0, color));
+    p.text(rect.center() + egui::vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, "i", egui::FontId::proportional(9.5), color);
+    r
 }
 
 impl App {

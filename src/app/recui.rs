@@ -15,7 +15,7 @@ use std::time::Instant;
 
 #[path = "recpanel.rs"]
 mod panel;
-pub(super) use panel::{info, INTRO};
+pub(super) use panel::{info, info_icon, INTRO};
 
 pub(super) enum RecEv {
     Found(Result<Vec<FoundRelease>, String>),

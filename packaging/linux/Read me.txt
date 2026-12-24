@@ -14,11 +14,11 @@ You can also run ./disc-harbor straight from the folder without installing.
 
 Long play (LP2 / LP4)
 ---------------------
-LP2/LP4 needs the free atracdenc encoder, which isn't included on Linux.
-Install it (from your distribution, or build it from
-https://github.com/dcherednik/atracdenc) so that "atracdenc" is in
-/usr/bin, /usr/local/bin or ~/.local/bin; Disc Harbor finds it by itself.
-SP needs nothing extra.
+LP2, LP4 and Hi-MD ATRAC3plus use the free atracdenc encoder (LGPL-2.1),
+which is included and installed next to Disc Harbor by install.sh. It uses
+the libsndfile library, which almost every Linux desktop already has (if
+not: sudo apt install libsndfile1). An atracdenc you installed yourself in
+~/.local/bin is kept. SP and PCM need nothing extra.
 
 What works on Linux
 -------------------

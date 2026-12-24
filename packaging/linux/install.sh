@@ -14,6 +14,16 @@ install -m 755 "$here/disc-harbor" "$bin/disc-harbor"
 if [ -f "$here/disc-harbor-himd" ]; then
     install -m 755 "$here/disc-harbor-himd" "$bin/disc-harbor-himd"
 fi
+# The atracdenc encoder for LP2, LP4 and ATRAC3plus (kept next to Disc
+# Harbor, where it looks first). An atracdenc you installed yourself stays.
+if [ -f "$here/atracdenc" ]; then
+    if [ ! -e "$bin/atracdenc" ] || [ -f "$bin/.atracdenc-from-disc-harbor" ]; then
+        install -m 755 "$here/atracdenc" "$bin/atracdenc"
+        touch "$bin/.atracdenc-from-disc-harbor"
+    else
+        echo "Keeping the atracdenc already in $bin."
+    fi
+fi
 install -m 644 "$here/disc-harbor.png" "$icons/disc-harbor.png"
 # The menu entry points at the program itself, in case ~/.local/bin isn't on the PATH.
 sed "s|^Exec=.*|Exec=$bin/disc-harbor|" "$here/disc-harbor.desktop" > "$apps/disc-harbor.desktop"

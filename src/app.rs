@@ -111,6 +111,21 @@ fn himd_cost(t: &library::LibTrack, mode: crate::himd_write::HimdMode) -> f64 {
 
 /// Hi-MD batch stages: waiting its turn, and written but not yet signed.
 const HIMD_QUEUED: &str = "Waiting to write";
+
+/// How to get the atracdenc encoder that LP2, LP4 and ATRAC3plus need.
+fn encoder_help() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Needs the atracdenc encoder - see Settings › Long play."
+    } else if cfg!(target_os = "macos") {
+        "Needs the free atracdenc encoder, which isn't included on a Mac. To turn this on, install atracdenc \
+         (see github.com/dcherednik/atracdenc) in /usr/local/bin or /opt/homebrew/bin, then open this list again, \
+         or choose its program in Settings › Long play."
+    } else {
+        "Needs the free atracdenc encoder. It comes with Disc Harbor's Linux download (from version 0.1.5): to turn this on, \
+         download the newest version, run install.sh in its folder again, then restart Disc Harbor. \
+         You can also choose an atracdenc program in Settings › Long play."
+    }
+}
 const HIMD_WRITTEN: &str = "Written";
 
 /// A search for a track whose file moved (see `App::find_moved`).
@@ -2927,7 +2942,7 @@ impl App {
                         self.himd_mode = m;
                     }
                     r.on_disabled_hover_text(if m.writable_here() {
-                        "Needs the atracdenc encoder - see Settings."
+                        encoder_help()
                     } else {
                         "Windows and Linux only for now: this format is signed with the recorder's own commands, which Disc Harbor can send there. MP3s need no signing, so \"MP3 as is\" works here."
                     });
@@ -2952,6 +2967,9 @@ impl App {
                 "MP3 files are copied onto the disc as they are, with no conversion, so nothing is lost and it's quick. \
                  On Windows no administrator permission is needed. Other kinds of file are left out: send them in PCM or an ATRAC format.",
             );
+        }
+        if HimdMode::Lp2.writable_here() {
+            self.encoder_tip(ui, "ATRAC3plus, LP2 and LP4");
         }
         // PCM and MP3 tracks already follow on without a gap.
         if !matches!(self.himd_mode, HimdMode::Pcm | HimdMode::Mp3) {
@@ -3020,6 +3038,22 @@ impl App {
         }
     }
 
+    /// Under the record mode, when there's no encoder: a short line saying
+    /// how to turn on the formats that need it (Linux and Mac; Windows has it built in).
+    fn encoder_tip(&self, ui: &mut egui::Ui, formats: &str) {
+        if self.lp_available() || cfg!(target_os = "windows") {
+            return;
+        }
+        ui.add_space(4.0);
+        let tip = encoder_help();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            recui::info_icon(ui, ACCENT).on_hover_text(tip);
+            ui.add(egui::Label::new(RichText::new(format!("How to turn on {formats}")).size(10.5).color(ACCENT)).sense(egui::Sense::hover()))
+                .on_hover_text(tip);
+        });
+    }
+
     fn send_column(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("send")
             .resizable(false)
@@ -3044,9 +3078,12 @@ impl App {
                                 if r.clicked() {
                                     self.mode = m;
                                 }
-                                r.on_disabled_hover_text("Needs the atracdenc encoder - see Settings. Files that are already ATRAC LP2/LP4 can still be sent.");
+                                r.on_disabled_hover_text(format!("{} Files that are already ATRAC LP2/LP4 can still be sent.", encoder_help()));
                             }
                         });
+                    if !matches!(self.dev.conn, Conn::Connected { demo: true, .. }) {
+                        self.encoder_tip(ui, "LP2 and LP4");
+                    }
                     ui.label(
                         RichText::new(match self.mode {
                             RecMode::Sp => "Best quality",
@@ -4489,7 +4526,7 @@ impl App {
                 ui.label(RichText::new("Long play (LP2 / LP4)").strong());
                 ui.label(RichText::new(
                     "LP2 and LP4 fit 2x or 4x more music on a disc. Disc Harbor encodes them with atracdenc, a free open-source \
-                     ATRAC3 encoder (LGPL) that is built into the app on Windows. Its sound is good but not quite as good as \
+                     ATRAC3 encoder (LGPL) that comes with the app on Windows and Linux. Its sound is good but not quite as good as \
                      Sony's own encoder, especially in LP4. Files that are already ATRAC LP2/LP4 are sent as they are.",
                 ).size(12.0).color(DIM));
                 if self.settings.encoder_path.is_empty() {
@@ -4497,11 +4534,13 @@ impl App {
                 }
                 match crate::encoder::resolve(&self.settings.encoder_path) {
                     Some(src) => ui.label(RichText::new(format!("Using {}.", src.describe())).size(12.0).color(GREEN)),
-                    None => ui.label(
-                        RichText::new("No encoder found: install atracdenc (e.g. from your package manager) or choose its program below.")
-                            .size(12.0)
-                            .color(AMBER),
-                    ),
+                    None => ui
+                        .label(
+                            RichText::new("No encoder found: install atracdenc (point here to see how) or choose its program below.")
+                                .size(12.0)
+                                .color(AMBER),
+                        )
+                        .on_hover_text(encoder_help()),
                 };
                 ui.label(RichText::new("Use a different encoder program (optional):").size(12.0).color(DIM));
                 ui.horizontal(|ui| {

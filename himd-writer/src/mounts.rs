@@ -176,6 +176,52 @@ pub fn set_rw(dev: &str) {
     }
 }
 
+/// Keeps writing in step with the disc. Linux holds written data in memory
+/// and sends it to the disc later, so without this a track reaches 99% at
+/// once and the real writing (a minute or more on a MiniDisc) happens in one
+/// go at the end. After each chunk this starts that chunk on its way and
+/// waits for the one before, so the drive stays busy and progress is real.
+/// (Windows writes to removable drives straight away, so it does nothing there.)
+pub struct Pace {
+    at: u64,
+    prev: Option<(u64, u64)>,
+}
+
+impl Pace {
+    /// Writing starts at this offset in the file.
+    pub fn new(at: u64) -> Pace {
+        Pace { at, prev: None }
+    }
+
+    /// `n` more bytes were just written to `f`.
+    #[cfg(target_os = "linux")]
+    pub fn wrote(&mut self, f: &std::fs::File, n: usize) {
+        use std::os::unix::io::AsRawFd;
+        let fd = f.as_raw_fd();
+        let (start, len) = (self.at, n as u64);
+        self.at += len;
+        // SAFETY: plain calls on an open file; failures only lose the pacing.
+        unsafe {
+            libc::sync_file_range(fd, start as i64, len as i64, libc::SYNC_FILE_RANGE_WRITE);
+            if let Some((s, l)) = self.prev {
+                libc::sync_file_range(
+                    fd,
+                    s as i64,
+                    l as i64,
+                    libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WRITE | libc::SYNC_FILE_RANGE_WAIT_AFTER,
+                );
+            }
+        }
+        self.prev = Some((start, len));
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn wrote(&mut self, _f: &std::fs::File, n: usize) {
+        self.at += n as u64;
+        let _ = self.prev;
+    }
+}
+
 /// Ask Linux to let the disc be written to (only root may).
 #[cfg(target_os = "linux")]
 pub fn remount_rw(point: &Path) -> Result<(), String> {

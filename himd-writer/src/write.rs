@@ -937,6 +937,7 @@ fn write_mp3_track(disc: &mut Disc, root: &Path, t: &Prepared, progress: &mut dy
     const RUN: usize = 64;
     let mut run: Vec<u8> = Vec::with_capacity(RUN * BLOCK_SIZE);
     let mut block = vec![0u8; BLOCK_SIZE];
+    let mut pace = crate::mounts::Pace::new(len as u64);
     let mut last_frames = 0usize;
     for (n, group) in groups.iter().enumerate() {
         if cancelled() {
@@ -965,6 +966,7 @@ fn write_mp3_track(disc: &mut Disc, root: &Path, t: &Prepared, progress: &mut dy
             if let Err(e) = f.write_all(&run) {
                 return Err(undo(&f, disc_error("Writing to the disc failed", &e)));
             }
+            pace.wrote(&f, run.len());
             run.clear();
             progress(((n + 1) as f32 / blocks as f32).min(0.99));
         }
@@ -1101,10 +1103,11 @@ fn write_track(disc: &mut Disc, session: &mut Session, root: &Path, t: &Prepared
     if let Err(e) = f.seek(SeekFrom::Start(len as u64)) {
         return Err(undo(&f, disc_error("Writing to the disc failed", &e)));
     }
-    // Blocks go out in 1 MB runs.
+    // Blocks go out in 1 MB runs, in step with the disc.
     const RUN: usize = 64;
     let mut run: Vec<u8> = Vec::with_capacity(RUN * BLOCK_SIZE);
     let mut block = vec![0u8; BLOCK_SIZE];
+    let mut pace = crate::mounts::Pace::new(len as u64);
     for (n, chunk) in data[..total_frames * fs].chunks(frames_per_block * fs).enumerate() {
         if cancelled() {
             return Err(undo(&f, CANCELLED.into()));
@@ -1130,6 +1133,7 @@ fn write_track(disc: &mut Disc, session: &mut Session, root: &Path, t: &Prepared
             if let Err(e) = f.write_all(&run) {
                 return Err(undo(&f, disc_error("Writing to the disc failed", &e)));
             }
+            pace.wrote(&f, run.len());
             run.clear();
             // Just under 100% until the track is in the track list.
             progress(((n + 1) as f32 / blocks as f32).min(0.99));
