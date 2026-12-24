@@ -193,6 +193,120 @@ pub fn parse_oma(b: &[u8]) -> Option<Encoded> {
     Some(Encoded { codec, params, frame_size, data })
 }
 
+/// Tracks encoded together as one continuous piece and cut apart again.
+pub struct AlbumEncoded {
+    /// 0 = ATRAC3, 1 = ATRAC3plus.
+    pub codec: u8,
+    pub frame_size: usize,
+    /// Each track's frames, in order.
+    pub tracks: Vec<Vec<u8>>,
+}
+
+/// Gapless albums: encode tracks that follow on as one continuous piece of
+/// music, then cut it back into tracks at the frames nearest the points where
+/// one track ended and the next began. Encoding each track on its own adds a
+/// moment of silence at both ends; this way the music runs on unbroken (each
+/// track mark moves by at most half a frame, 12 ms in LP2/LP4, 23 ms in
+/// ATRAC3plus). The tracks are read one at a time into a temporary file, so
+/// a whole album doesn't have to fit in memory. `reading(i)` is told as track
+/// `i` is read.
+pub fn encode_album(paths: &[PathBuf], codec: &str, custom: &str, reading: &mut dyn FnMut(usize)) -> Result<AlbumEncoded, String> {
+    use std::io::{Seek, SeekFrom, Write};
+    let src = resolve(custom).ok_or("This needs the atracdenc encoder. Install it or choose its program in Settings.")?;
+    let exe = program(&src)?;
+    let dir = std::env::temp_dir().join("disc-harbor");
+    let _ = std::fs::create_dir_all(&dir);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let wav = dir.join(format!("album-{stamp}.wav"));
+    let out = dir.join(format!("album-{stamp}.oma"));
+    let written = (|| -> Result<Vec<u64>, String> {
+        let io = |e: std::io::Error| format!("Couldn't write a temporary file: {e}");
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&wav).map_err(io)?);
+        f.write_all(&wav_header(0)).map_err(io)?;
+        // Where each track ends, in stereo samples from the start.
+        let mut ends = Vec::with_capacity(paths.len());
+        let mut total: u64 = 0;
+        for (i, p) in paths.iter().enumerate() {
+            reading(i);
+            let pcm = audio::decode_to_cd_pcm(p)?;
+            let mut bytes = Vec::with_capacity(pcm.len() * 2);
+            for s in &pcm {
+                bytes.extend_from_slice(&s.to_le_bytes());
+            }
+            f.write_all(&bytes).map_err(io)?;
+            total += pcm.len() as u64 / 2;
+            ends.push(total);
+        }
+        let data_len = u32::try_from(total * 4).map_err(|_| "Too much music to send as one gapless piece".to_string())?;
+        f.seek(SeekFrom::Start(0)).map_err(io)?;
+        f.write_all(&wav_header(data_len)).map_err(io)?;
+        f.flush().map_err(io)?;
+        Ok(ends)
+    })();
+    let result = written.and_then(|ends| {
+        run_codec(&exe, codec, &wav, &out)?;
+        let bytes = std::fs::read(&out).map_err(|e| format!("The encoder produced no file: {e}"))?;
+        let e = parse_oma(&bytes).ok_or("The encoder's output wasn't in the expected format")?;
+        let per_frame = if e.codec == 1 { 2048 } else { 1024 };
+        let total_frames = e.data.len() / e.frame_size;
+        let cuts = cut_points(&ends, per_frame, total_frames).ok_or("The music was too short to send gapless")?;
+        let mut tracks = Vec::with_capacity(cuts.len());
+        let mut from = 0;
+        for to in cuts {
+            tracks.push(e.data[from * e.frame_size..to * e.frame_size].to_vec());
+            from = to;
+        }
+        Ok(AlbumEncoded { codec: e.codec, frame_size: e.frame_size, tracks })
+    });
+    let _ = std::fs::remove_file(&wav);
+    let _ = std::fs::remove_file(&out);
+    result
+}
+
+/// A 44.1 kHz 16-bit stereo WAV header for `data_len` bytes of samples.
+fn wav_header(data_len: u32) -> Vec<u8> {
+    let mut h = Vec::with_capacity(44);
+    h.extend_from_slice(b"RIFF");
+    h.extend_from_slice(&(36u32.saturating_add(data_len)).to_le_bytes());
+    h.extend_from_slice(b"WAVEfmt ");
+    h.extend_from_slice(&16u32.to_le_bytes());
+    h.extend_from_slice(&1u16.to_le_bytes());
+    h.extend_from_slice(&2u16.to_le_bytes());
+    h.extend_from_slice(&44100u32.to_le_bytes());
+    h.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+    h.extend_from_slice(&4u16.to_le_bytes());
+    h.extend_from_slice(&16u16.to_le_bytes());
+    h.extend_from_slice(b"data");
+    h.extend_from_slice(&data_len.to_le_bytes());
+    h
+}
+
+/// Where to cut `total` frames into tracks that end at `ends` (in samples
+/// from the start): each at the frame boundary nearest its end, every track
+/// keeping at least one frame, and the last taking all that's left.
+/// Gives the frame each track ends at, or None when there are fewer frames
+/// than tracks.
+fn cut_points(ends: &[u64], per_frame: u64, total: usize) -> Option<Vec<usize>> {
+    let n = ends.len();
+    if n == 0 || total < n {
+        return None;
+    }
+    let mut cuts = Vec::with_capacity(n);
+    let mut prev = 0usize;
+    for (k, &end) in ends.iter().enumerate() {
+        let cut = if k + 1 == n {
+            total
+        } else {
+            let nearest = ((end + per_frame / 2) / per_frame) as usize;
+            // Room for this track and one frame for each that follows.
+            nearest.clamp(prev + 1, total - (n - k - 1))
+        };
+        cuts.push(cut);
+        prev = cut;
+    }
+    Some(cuts)
+}
+
 fn run(exe: &Path, kind: AtracKind, wav: &Path, out: &Path) -> Result<(), String> {
     run_codec(exe, codec_arg(kind), wav, out)
 }
@@ -226,6 +340,50 @@ fn run_codec(exe: &Path, codec: &str, wav: &Path, out: &Path) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cuts_at_the_nearest_frame() {
+        // Tracks ending at 1.4, 2.6 and 5 frames' worth of samples.
+        assert_eq!(cut_points(&[1434, 2662, 5120], 1024, 6), Some(vec![1, 3, 6]));
+        // Every track keeps a frame, even a very short one.
+        assert_eq!(cut_points(&[10, 20, 3000], 1024, 4), Some(vec![1, 2, 4]));
+        assert_eq!(cut_points(&[5000, 5100], 1024, 5), Some(vec![4, 5]));
+        assert_eq!(cut_points(&[10, 20], 1024, 1), None);
+    }
+
+    /// Two tracks encoded as one gapless piece: each gets about its own
+    /// length in whole frames, and together they're the whole encode.
+    #[test]
+    fn encodes_an_album_gapless() {
+        if resolve("").is_none() {
+            eprintln!("no encoder on this system; skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("dh-gapless-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone = |secs: f32, hz: f32| -> Vec<i16> {
+            (0..(44100.0 * secs) as usize)
+                .flat_map(|i| {
+                    let v = ((i as f32 * hz * std::f32::consts::TAU / 44100.0).sin() * 9000.0) as i16;
+                    [v, v]
+                })
+                .collect()
+        };
+        let a = dir.join("a.wav");
+        let b = dir.join("b.wav");
+        audio::write_wav(&a, &tone(1.5, 440.0)).unwrap();
+        audio::write_wav(&b, &tone(1.0, 660.0)).unwrap();
+        let mut read = Vec::new();
+        let album = encode_album(&[a, b], "atrac3", "", &mut |i| read.push(i)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read, vec![0, 1]);
+        assert_eq!((album.codec, album.frame_size), (0, 384));
+        let frames: Vec<usize> = album.tracks.iter().map(|t| t.len() / 384).collect();
+        // 1.5 s = 64.6 frames of 1024 samples.
+        assert!((64..=66).contains(&frames[0]), "{frames:?}");
+        assert!((43..=50).contains(&frames[1]), "{frames:?}");
+        assert!(album.tracks.iter().all(|t| t.len() % 384 == 0));
+    }
 
     /// Encodes a short tone with the real encoder in both long-play modes
     /// and checks the output has the right frame size for the recorder.

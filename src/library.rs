@@ -265,6 +265,8 @@ pub struct Settings {
     pub compilation_songs: bool,
     /// "Install on this computer" was answered with "Don't ask again".
     pub install_dismissed: bool,
+    /// Send tracks that follow on in an album so the music runs on without a gap.
+    pub gapless: bool,
     /// Look on GitHub (at most once a day) for a newer version of the app.
     pub update_check: bool,
     /// When GitHub was last asked (seconds since 1970; 0 = never).
@@ -303,6 +305,7 @@ impl Default for Settings {
             hide_compilations: false,
             compilation_songs: false,
             install_dismissed: false,
+            gapless: false,
             update_check: true,
             update_checked: 0,
             update_latest: String::new(),
@@ -1199,9 +1202,68 @@ pub fn sample_tracks() -> Vec<LibTrack> {
         .collect()
 }
 
+/// Gapless albums: does `b` follow straight on from `a` in the same album
+/// (the next track number on the same CD)? Only real files, not ATRAC ones,
+/// which are sent as they are.
+pub fn follows_on(a: &LibTrack, b: &LibTrack) -> bool {
+    let album = a.album.trim();
+    a.path.is_some()
+        && b.path.is_some()
+        && a.atrac.is_none()
+        && b.atrac.is_none()
+        && !album.is_empty()
+        && album.eq_ignore_ascii_case(b.album.trim())
+        && a.album_artist.trim().eq_ignore_ascii_case(b.album_artist.trim())
+        && a.disc_no == b.disc_no
+        && a.track_no > 0
+        && b.track_no == a.track_no + 1
+}
+
+/// Gapless albums: for each track about to be sent (in order), the run of
+/// tracks that follow on from each other that it's part of, as the position
+/// of the run's first track. A track on its own gets None.
+pub fn gapless_runs(tracks: &[&LibTrack]) -> Vec<Option<usize>> {
+    let mut runs: Vec<Option<usize>> = vec![None; tracks.len()];
+    for k in 1..tracks.len() {
+        if follows_on(tracks[k - 1], tracks[k]) {
+            let first = runs[k - 1].unwrap_or(k - 1);
+            runs[k - 1] = Some(first);
+            runs[k] = Some(first);
+        }
+    }
+    runs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_tracks_that_follow_on() {
+        let t = |album: &str, no: u32| LibTrack {
+            path: Some(PathBuf::from(format!("{album}-{no}.flac"))),
+            title: format!("Song {no}"),
+            artist: "A".into(),
+            album: album.into(),
+            disc_no: 0,
+            track_no: no,
+            secs: 200.0,
+            kind: "FLAC".into(),
+            atrac: None,
+            size: 0,
+            mtime: 0,
+            tags_v: 0,
+            album_artist: String::new(),
+            compilation: false,
+        };
+        let list = [t("Live", 3), t("Live", 4), t("live", 5), t("Live", 7), t("Other", 1), t("Other", 2), t("", 1), t("", 2)];
+        let refs: Vec<&LibTrack> = list.iter().collect();
+        assert_eq!(gapless_runs(&refs), vec![Some(0), Some(0), Some(0), None, Some(4), Some(4), None, None]);
+        // ATRAC files are sent as they are, so never joined.
+        let mut at = t("Live", 4);
+        at.atrac = Some(AtracKind::Lp2);
+        assert!(!follows_on(&list[0], &at));
+    }
 
     /// Looks (read only) for tracks in the saved library whose files have
     /// gone, and where the nearby search finds them.

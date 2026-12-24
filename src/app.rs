@@ -91,8 +91,22 @@ const HIMD_SLACK_BYTES: f64 = 512.0 * 1024.0;
 /// Bytes a track takes on a Hi-MD disc: its audio plus the 64-byte header
 /// of every 16 KB block, rounded up to whole blocks.
 fn himd_track_bytes(secs: f64, mode: crate::himd_write::HimdMode) -> f64 {
-    let audio = secs * mode.bytes_per_sec();
+    blocks_for(secs * mode.bytes_per_sec())
+}
+
+/// `audio` bytes in whole 16 KB blocks (with each block's header).
+fn blocks_for(audio: f64) -> f64 {
     ((audio / 16320.0).ceil() + 1.0) * 16384.0
+}
+
+/// Bytes a library track takes on a Hi-MD disc: an MP3 sent as it is takes
+/// about its file size (less its tags), anything else its length in the mode.
+fn himd_cost(t: &library::LibTrack, mode: crate::himd_write::HimdMode) -> f64 {
+    if mode == crate::himd_write::HimdMode::Mp3 && t.size > 0 {
+        blocks_for(t.size as f64)
+    } else {
+        himd_track_bytes(t.secs, mode)
+    }
 }
 
 /// Hi-MD batch stages: waiting its turn, and written but not yet signed.
@@ -387,7 +401,7 @@ impl App {
             usb_list: Vec::new(),
             himd_rx: None,
             himd_problem: None,
-            himd_mode: crate::himd_write::HimdMode::Pcm,
+            himd_mode: crate::himd_write::HimdMode::first_choice(),
             show_sp_help: false,
             cancels,
             player: crate::player::Player::new(),
@@ -485,6 +499,9 @@ impl App {
             app.select_dev(id);
             app.lib_sel.extend([3, 4]);
             app.show_sp_help = std::env::var_os("DISC_HARBOR_PREVIEW_SPHELP").is_some();
+            if std::env::var("DISC_HARBOR_PREVIEW_HIMD").is_ok_and(|v| v == "mp3") {
+                app.himd_mode = crate::himd_write::HimdMode::Mp3;
+            }
         } else if app.shot.is_some() {
             // The picture shows the app in use: demo recorder and sample music.
             app.library = library::sample_tracks();
@@ -580,7 +597,7 @@ impl App {
                 ];
                 for (k, st) in states.into_iter().enumerate() {
                     let Some(t) = app.library.get(k + 2).cloned() else { continue };
-                    let job = SendJob { id: 9000 + k as u64, path: None, title: t.title.clone(), secs: t.secs, mode: RecMode::Lp2, atrac: None, encoder: String::new() };
+                    let job = SendJob { id: 9000 + k as u64, path: None, title: t.title.clone(), secs: t.secs, mode: RecMode::Lp2, atrac: None, encoder: String::new(), run: None };
                     app.queue.push(QueueItem { job, state: st, dev: app.dev.id, label: None });
                 }
                 app.dev.busy = Some("Recording 5 track(s)".into());
@@ -1621,15 +1638,15 @@ impl App {
     fn send_himd(&mut self) {
         use crate::himd_write::{self as hw, BatchError};
         let Some(disc) = &self.dev.himd else { return };
-        if !cfg!(target_os = "windows") {
-            self.error("Recording to Hi-MD discs only works on Windows for now");
+        let mode = self.himd_mode;
+        if !mode.writable_here() {
+            self.error(format!("{} onto Hi-MD discs needs Windows for now. On this computer, choose \"MP3 as is\" to put MP3 files on the disc.", mode.short()));
             return;
         }
         if self.dev.himd_busy {
             self.error("Wait for the current transfer to finish");
             return;
         }
-        let mode = self.himd_mode;
         if mode.needs_encoder() && !self.lp_available() {
             self.error(format!("{} needs the atracdenc encoder (see Settings), or choose PCM", mode.short()));
             return;
@@ -1639,13 +1656,19 @@ impl App {
         let mut room = disc.free_bytes.map(|b| b as f64 - HIMD_SLACK_BYTES).unwrap_or(f64::MAX);
         let mut left_out: Vec<String> = Vec::new();
         let mut jobs = Vec::new();
+        let mut sent_tracks: Vec<library::LibTrack> = Vec::new();
+        let mut not_mp3: Vec<String> = Vec::new();
         for i in self.selected_in_order() {
             let Some(t) = self.library.get(i).cloned() else { continue };
             let Some(path) = t.path.clone() else {
                 self.error(format!("\"{}\" is a sample with no file; add your own music first", t.title));
                 continue;
             };
-            let cost = himd_track_bytes(t.secs, mode);
+            if mode == hw::HimdMode::Mp3 && !hw::is_mp3(&path) {
+                not_mp3.push(t.title.clone());
+                continue;
+            }
+            let cost = himd_cost(&t, mode);
             if !left_out.is_empty() || cost > room {
                 left_out.push(t.title.clone());
                 continue;
@@ -1659,6 +1682,7 @@ impl App {
                 mode: RecMode::Sp,
                 atrac: None,
                 encoder: self.settings.encoder_path.clone(),
+                run: None,
             };
             self.next_id += 1;
             self.enqueue(job.clone());
@@ -1666,11 +1690,26 @@ impl App {
                 q.label = Some(mode.short());
             }
             jobs.push((job.id, path, t.title.clone(), t.artist.clone(), t.album.clone()));
+            sent_tracks.push(t);
+        }
+        if !not_mp3.is_empty() {
+            let names = not_mp3.iter().take(3).map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(", ");
+            let more = if not_mp3.len() > 3 { format!(" and {} more", not_mp3.len() - 3) } else { String::new() };
+            self.error(format!(
+                "Left out {names}{more}: \"MP3 as is\" only takes MP3 files. Send the others in PCM or an ATRAC format."
+            ));
         }
         self.warn_left_out(jobs.len(), &left_out);
         if jobs.is_empty() {
             return;
         }
+        // Gapless albums: which tracks follow on (PCM needs nothing: its
+        // frames are tiny; MP3s go on as they are).
+        let runs: Vec<Option<usize>> = if self.settings.gapless && !matches!(mode, hw::HimdMode::Pcm | hw::HimdMode::Mp3) {
+            library::gapless_runs(&sent_tracks.iter().collect::<Vec<_>>())
+        } else {
+            vec![None; jobs.len()]
+        };
         self.dev.busy = Some("Writing to the Hi-MD disc".into());
         self.dev.himd_busy = true;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1685,21 +1724,49 @@ impl App {
             };
             let mut prepared = Vec::new();
             let mut ids = Vec::new();
-            for (id, path, title, artist, album) in jobs {
-                if cancels.is(id) {
-                    send(Ev::JobDone(id, Err(device::CANCELLED.into())));
+            let mut k = 0;
+            while k < jobs.len() {
+                // A gapless run: this track and those that follow on from it.
+                let end = match runs[k] {
+                    Some(r) => (k..jobs.len()).take_while(|&j| runs[j] == Some(r)).last().unwrap_or(k) + 1,
+                    None => k + 1,
+                };
+                let group: Vec<_> = jobs[k..end].iter().filter(|j| !cancels.is(j.0)).cloned().collect();
+                for j in &jobs[k..end] {
+                    if cancels.is(j.0) {
+                        send(Ev::JobDone(j.0, Err(device::CANCELLED.into())));
+                    }
+                }
+                k = end;
+                if group.is_empty() {
                     continue;
                 }
-                send(Ev::JobStarted(id));
-                send(Ev::JobStage(id, format!("Converting to {}", mode.short())));
-                match hw::prepare(&path, mode, &title, &artist, &album, &encoder) {
-                    Ok(p) => {
-                        send(Ev::JobStage(id, "Ready to write".into()));
-                        prepared.push(p);
-                        ids.push(id);
+                let first = group[0].0;
+                for j in &group {
+                    send(Ev::JobStarted(j.0));
+                }
+                let result = if group.len() == 1 {
+                    let (_, path, title, artist, album) = &group[0];
+                    send(Ev::JobStage(first, format!("Converting to {}", mode.short())));
+                    hw::prepare(path, mode, title, artist, album, &encoder).map(|p| vec![p])
+                } else {
+                    send(Ev::JobStage(first, format!("Encoding {} tracks in {} as one (gapless)", group.len(), mode.short())));
+                    let tracks: Vec<_> = group.iter().map(|(_, p, t, ar, al)| (p.clone(), t.clone(), ar.clone(), al.clone())).collect();
+                    let n = tracks.len() as f32;
+                    hw::prepare_album(&tracks, mode, &encoder, &mut |i| send(Ev::JobProgress(first, i as f32 / n)))
+                };
+                match result {
+                    Ok(ps) => {
+                        for (j, p) in group.iter().zip(ps) {
+                            send(Ev::JobStage(j.0, "Ready to write".into()));
+                            prepared.push(p);
+                            ids.push(j.0);
+                        }
                     }
                     Err(e) => {
-                        send(Ev::JobDone(id, Err(e)));
+                        for j in &group {
+                            send(Ev::JobDone(j.0, Err(e.clone())));
+                        }
                     }
                 }
             }
@@ -1790,9 +1857,11 @@ impl App {
         let demo = matches!(self.dev.conn, Conn::Connected { demo: true, .. });
         // Room left on the disc (in SP seconds), less what's already queued.
         let mut room = disc.left_secs - self.pending_secs();
-        let mut sent = 0;
         let ids = self.selected_in_order();
         let mut left_out: Vec<String> = Vec::new();
+        // Collected first, so tracks that follow on in an album can be marked
+        // to go gapless before any is sent.
+        let mut ready: Vec<(library::LibTrack, SendJob)> = Vec::new();
         for i in ids {
             let Some(t) = self.library.get(i).cloned() else { continue };
             // Once one track doesn't fit, the rest are left out too, so the
@@ -1830,14 +1899,32 @@ impl App {
                 mode: self.mode,
                 atrac: t.atrac,
                 encoder: self.settings.encoder_path.clone(),
+                run: None,
             };
             self.next_id += 1;
+            ready.push((t, job));
+            room -= cost;
+        }
+        self.mark_gapless(&mut ready);
+        let sent = ready.len();
+        for (_, job) in ready {
             self.cmd(Cmd::Send(job.clone()));
             self.enqueue(job);
-            room -= cost;
-            sent += 1;
         }
         self.warn_left_out(sent, &left_out);
+    }
+
+    /// Gapless albums (if on in the send column): give tracks that follow on
+    /// from each other in an album the same run, so they're sent without a gap.
+    fn mark_gapless(&self, ready: &mut [(library::LibTrack, SendJob)]) {
+        if !self.settings.gapless {
+            return;
+        }
+        let runs = library::gapless_runs(&ready.iter().map(|(t, _)| t).collect::<Vec<_>>());
+        let firsts: Vec<u64> = ready.iter().map(|(_, j)| j.id).collect();
+        for ((_, job), run) in ready.iter_mut().zip(runs) {
+            job.run = run.map(|first| firsts[first]);
+        }
     }
 
     /// The selected library tracks in the order shown on screen.
@@ -2855,12 +2942,16 @@ impl App {
             .selected_text(self.himd_mode.short())
             .show_ui(ui, |ui| {
                 for m in HimdMode::ALL {
-                    let ok = !m.needs_encoder() || enc_ok;
+                    let ok = (!m.needs_encoder() || enc_ok) && m.writable_here();
                     let r = ui.add_enabled(ok, egui::Button::selectable(self.himd_mode == m, m.label()));
                     if r.clicked() {
                         self.himd_mode = m;
                     }
-                    r.on_disabled_hover_text("Needs the atracdenc encoder - see Settings.");
+                    r.on_disabled_hover_text(if m.writable_here() {
+                        "Needs the atracdenc encoder - see Settings."
+                    } else {
+                        "Windows only for now: this format is signed with the recorder's own commands, which Disc Harbor sends through Windows. MP3s need no signing, so \"MP3 as is\" works here."
+                    });
                 }
                 ui.separator();
                 let r = ui.add(egui::Button::selectable(false, RichText::new("SP / LP2 / LP4 for any MD player...").color(DIM)));
@@ -2869,10 +2960,20 @@ impl App {
                 }
             });
         ui.label(RichText::new("Hi-MD format: plays on Hi-MD players only").size(10.5).color(AMBER));
-        ui.add(egui::Label::new(RichText::new(self.himd_mode.note()).size(11.0).color(DIM)).wrap());
+        let note = ui.add(egui::Label::new(RichText::new(self.himd_mode.note()).size(11.0).color(DIM)).wrap());
+        if self.himd_mode == HimdMode::Mp3 {
+            note.on_hover_text(
+                "MP3 files are copied onto the disc as they are, with no conversion, so nothing is lost and it's quick. \
+                 No administrator permission is needed, and it works on Windows, Mac and Linux. Other kinds of file are left out: send them in PCM or an ATRAC format (Windows).",
+            );
+        }
+        // PCM and MP3 tracks already follow on without a gap.
+        if !matches!(self.himd_mode, HimdMode::Pcm | HimdMode::Mp3) {
+            self.gapless_toggle(ui);
+        }
         ui.add_space(12.0);
         let n = self.lib_sel.len();
-        let can = crate::himd_write::available() && cfg!(target_os = "windows") && !self.dev.himd_busy;
+        let can = crate::himd_write::available() && self.himd_mode.writable_here() && !self.dev.himd_busy;
         let enabled = n > 0 && can;
         let btn = egui::Button::new(RichText::new("Send  >>").size(16.0).strong().color(if enabled { BG } else { DIM }))
             .fill(if enabled { AMBER } else { PANEL2 })
@@ -2880,8 +2981,8 @@ impl App {
             .corner_radius(CornerRadius::same(6));
         let tip = if !crate::himd_write::available() {
             "Disc Harbor's Hi-MD writer (disc-harbor-himd) is missing from the program's folder. Download Disc Harbor again and keep all its files together."
-        } else if !cfg!(target_os = "windows") {
-            "Recording to Hi-MD discs only works on Windows for now"
+        } else if !self.himd_mode.writable_here() {
+            "This format needs Windows for now; choose \"MP3 as is\" to put MP3 files on the disc"
         } else if self.dev.himd_busy {
             "Wait for the current transfer to finish"
         } else if n == 0 {
@@ -2893,19 +2994,44 @@ impl App {
             self.send_himd();
         }
         ui.add_space(8.0);
-        let secs: f64 = self.lib_sel.iter().filter_map(|i| self.library.get(*i)).map(|t| t.secs).sum();
-        let need = secs * self.himd_mode.bytes_per_sec();
+        let sel: Vec<&library::LibTrack> = self.lib_sel.iter().filter_map(|i| self.library.get(*i)).collect();
+        let mp3_mode = self.himd_mode == HimdMode::Mp3;
+        let is_mp3 = |t: &library::LibTrack| t.path.as_deref().is_some_and(crate::himd_write::is_mp3);
+        let need: f64 = if mp3_mode {
+            sel.iter().filter(|t| is_mp3(t)).map(|t| himd_cost(t, HimdMode::Mp3)).fold(0.0, |a, b| a + b)
+        } else {
+            sel.iter().map(|t| t.secs).sum::<f64>() * self.himd_mode.bytes_per_sec()
+        };
         ui.label(RichText::new(format!("{n} selected")).color(TEXT));
+        if mp3_mode {
+            let others = sel.iter().filter(|t| !is_mp3(t)).count();
+            if others > 0 {
+                ui.label(RichText::new(format!("{others} not MP3 (left out)")).size(11.0).color(AMBER))
+                    .on_hover_text("\"MP3 as is\" only takes MP3 files. Send the others in PCM or an ATRAC format.");
+            }
+        }
         ui.label(RichText::new(format!("needs {}", fmt_mb(need))).size(12.0).color(DIM));
         if let Some(free) = self.dev.himd.as_ref().and_then(|d| d.free_bytes) {
             let col = if need > free as f64 { RED } else { GREEN };
             ui.label(RichText::new(format!("free {}", fmt_mb(free as f64))).size(12.0).color(col));
             let left = free as f64 / self.himd_mode.bytes_per_sec();
-            ui.label(RichText::new(format!("about {} of {}", fmt_time(left), self.himd_mode.short())).size(11.0).color(DIM));
+            let what = if mp3_mode { "320 kbps MP3".to_string() } else { self.himd_mode.short().to_string() };
+            ui.label(RichText::new(format!("about {} of {what}", fmt_time(left))).size(11.0).color(DIM));
         }
         self.fit_hint(ui);
         ui.add_space(16.0);
         ui.label(RichText::new("Tip: drag tracks onto the disc, or double-click one to send it.").size(10.5).color(DIM));
+    }
+
+    /// The send column's "Gapless albums" switch.
+    fn gapless_toggle(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        let tip = "Tracks that follow on in an album (track 3, 4, 5...) are sent so the music runs straight on, with no gap or click between them: \
+                   for live albums, DJ mixes and albums whose songs flow together. In LP2 and LP4 the album is encoded as one piece first, so \
+                   its first track takes longer to start. Off: every track is sent on its own.";
+        if ui.checkbox(&mut self.settings.gapless, RichText::new("Gapless albums").size(12.0)).on_hover_text(tip).changed() {
+            self.settings.save();
+        }
     }
 
     fn send_column(&mut self, ui: &mut egui::Ui) {
@@ -2944,6 +3070,7 @@ impl App {
                         .size(11.0)
                         .color(DIM),
                     );
+                    self.gapless_toggle(ui);
                     ui.add_space(12.0);
                     let n = self.lib_sel.len();
                     let enabled = n > 0 && self.connected() && self.dev.disc.is_some();
@@ -3373,7 +3500,9 @@ impl App {
                      Disc Harbor's Hi-MD writer encrypts and signs the tracks the way the recorder expects (based on the open-source himd-js library). \
                      Hi-MD writing is new and hasn't been tried on every recorder yet, so try it first with a disc whose music you have elsewhere."
                 } else {
-                    "Disc Harbor can show what's on this disc; recording to Hi-MD discs only works on Windows for now. \
+                    "Disc Harbor can show what's on this disc, rename it and its tracks, and put MP3 files on it as they are (\"MP3 as is\"): \
+                     Hi-MD recorders play MP3 themselves and MP3s aren't signed, so this works on any computer. \
+                     PCM and the ATRAC formats are signed with the recorder's own commands, which Disc Harbor sends through Windows, so those need Windows for now. \
                      A standard MiniDisc (not formatted as Hi-MD) puts the recorder in Net MD mode, which works everywhere."
                 };
                 ui.add(egui::Label::new(RichText::new(text).size(12.0).color(TEXT)).wrap());
@@ -4462,13 +4591,13 @@ impl App {
                     ui.label("4. Press Connect recorder. If nothing is found, press \"USB devices\" on the main screen: it lists everything Windows sees, and has a \"Set up driver\" button next to any device without a driver (the recorder shows as \"Unknown device\", problem code 28).");
                     ui.add_space(8.0);
                     ui.label(RichText::new("What works").strong().size(15.0));
-                    ui.label("- See the disc: title, tracks, groups, times and free space.\n- Record music from MP3, FLAC, WAV, OGG or M4A in SP.\n- LP2 / LP4 with the built-in open-source encoder (atracdenc), or from files that are already ATRAC.\n- Rename the disc and tracks, delete, move, group, erase.\n- Play, pause, stop, skip and eject.\n- Copy tracks back to the computer (Sony MZ-RH1 only - other recorders block this).\n- Rip CDs into My Music (Windows): open the \"Add\" tab; ripping carries on while you use the rest of the app. Titles and covers are looked up online, tracks are saved as FLAC or WAV with their titles and cover, and \"Rip and send\" records them onto the disc straight after.");
+                    ui.label("- See the disc: title, tracks, groups, times and free space.\n- Record music from MP3, FLAC, WAV, OGG or M4A in SP.\n- LP2 / LP4 with the built-in open-source encoder (atracdenc), or from files that are already ATRAC.\n- Gapless albums: tracks that follow on in an album play straight through, with no gap or click (the \"Gapless albums\" switch under the record mode).\n- Rename the disc and tracks, delete, move, group, erase.\n- Play, pause, stop, skip and eject.\n- Copy tracks back to the computer (Sony MZ-RH1 only - other recorders block this).\n- Rip CDs into My Music (Windows): open the \"Add\" tab; ripping carries on while you use the rest of the app. Titles and covers are looked up online, tracks are saved as FLAC or WAV with their titles and cover, and \"Rip and send\" records them onto the disc straight after.");
                     ui.add_space(8.0);
                     ui.label(RichText::new("Not supported").strong().size(15.0));
-                    ui.label("- Hi-MD on macOS and Linux (Hi-MD works on Windows only for now).\n- Copying protected tracks off Hi-MD discs.\n- Old protected music libraries (OpenMG) from the original software.");
+                    ui.label("- Writing PCM and ATRAC to Hi-MD discs on macOS and Linux (Windows only for now; \"MP3 as is\" and renaming work everywhere).\n- Copying protected tracks off Hi-MD discs.\n- Old protected music libraries (OpenMG) from the original software.");
                     ui.add_space(8.0);
                     ui.label(RichText::new("Hi-MD discs").strong().size(15.0));
-                    ui.label("A Hi-MD recorder with a Hi-MD disc (or a disc formatted as Hi-MD) shows up in Windows as a drive, and gets its own tab here. Disc Harbor writes PCM, ATRAC3plus, LP2 and LP4 tracks straight onto it.");
+                    ui.label("A Hi-MD recorder with a Hi-MD disc (or a disc formatted as Hi-MD) shows up in Windows as a drive, and gets its own tab here. Disc Harbor writes PCM, ATRAC3plus, LP2 and LP4 tracks straight onto it, and MP3 files exactly as they are (\"MP3 as is\": Hi-MD recorders play MP3 themselves, so nothing is converted or lost, and Windows doesn't ask for an administrator).");
                     ui.label("Web MiniDisc Pro talks about \"restricted\" and \"unrestricted\" Hi-MD modes. Disc Harbor uses neither: it uses full Hi-MD access without exploits, the same approach as ElectronWMD. The recorder stays a normal Windows drive, and Sony's sign-in for the disc goes through Windows' own disc commands. Writing is not limited the way restricted mode is, and there is no firmware trick to load, no Zadig and no special \"HiMD\" USB device (VID 5341). Windows asks once for permission (admin) when a batch is written.");
                     ui.label("Safety: before each change, a copy of the disc's track list is kept on this computer. If the recorder can't be asked to sign the change, the disc is put back the way it was. Every Hi-MD write and erase is noted in a log, which helps work out any problem.");
                     if let Some(dir) = crate::himd_write::safety_dir() {

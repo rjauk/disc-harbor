@@ -116,6 +116,38 @@ pub struct SendJob {
     pub mode: RecMode,
     pub atrac: Option<AtracKind>,
     pub encoder: String,
+    /// Gapless albums: tracks with the same run follow on from each other in
+    /// an album, and are sent so the music runs on without a gap.
+    pub run: Option<u64>,
+}
+
+/// Bytes of one SP frame as the recorder takes it: 512 stereo 16-bit samples
+/// (11.6 ms). The end of a track that doesn't fill one is padded with silence.
+const SP_FRAME: usize = 2048;
+
+/// Gapless albums, while a batch is sent.
+#[derive(Default)]
+struct Gapless {
+    /// SP: the end of the last track that didn't fill a whole frame, to go at
+    /// the start of the job named instead of being padded with silence.
+    carry: Option<(u64, Vec<u8>)>,
+    /// LP2/LP4: tracks already encoded together with the rest of their album.
+    encoded: std::collections::HashMap<u64, Vec<u8>>,
+}
+
+/// Can `b` be sent straight on from `a` with no gap?
+fn same_run(a: &SendJob, b: &SendJob) -> bool {
+    a.run.is_some() && a.run == b.run && a.mode == b.mode && a.atrac.is_none() && b.atrac.is_none() && a.path.is_some() && b.path.is_some()
+}
+
+/// SP: cut `data` to whole frames, giving back what's left over (for the
+/// start of the next track).
+fn sp_whole_frames(data: &mut Vec<u8>) -> Vec<u8> {
+    let whole = data.len() / SP_FRAME * SP_FRAME;
+    if whole == 0 {
+        return Vec::new();
+    }
+    data.split_off(whole)
 }
 
 #[derive(Debug)]
@@ -303,7 +335,9 @@ impl Worker {
             // the app would then wait forever (e.g. on "Saving groups").
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
                 Ok(Cmd::Send(job)) => {
-                    // Everything queued together goes in one session.
+                    // Everything queued together goes in one session (a moment's
+                    // wait so all of a Send click is here, for gapless albums).
+                    std::thread::sleep(Duration::from_millis(150));
                     let mut jobs = vec![job];
                     let mut other = None;
                     while let Ok(c) = rx.try_recv() {
@@ -786,13 +820,15 @@ impl Worker {
         // Tracks cancelled while they were being sent: the recorder can't stop
         // part-way, so they are taken off the disc again afterwards.
         let mut to_erase: Vec<u16> = Vec::new();
-        for job in jobs {
+        let mut gap = Gapless::default();
+        for i in 0..jobs.len() {
+            let job = jobs[i].clone();
             if self.cancels.is(job.id) {
                 self.send(Ev::JobDone(job.id, Err(CANCELLED.into())));
                 continue;
             }
             self.send(Ev::JobStarted(job.id));
-            let result = self.prepare_audio(&job).and_then(|(format, data)| {
+            let result = self.prepare_gapless(&jobs, i, &mut gap).and_then(|(format, data)| {
                 if self.cancels.is(job.id) {
                     return Err(CANCELLED.to_string());
                 }
@@ -876,6 +912,69 @@ impl Worker {
         }
         self.refresh();
         self.send(Ev::Idle);
+    }
+
+    /// `prepare_audio` for job `i` of a batch, gapless where it follows on
+    /// in an album from the job before or into the one after.
+    fn prepare_gapless(&self, jobs: &[SendJob], i: usize, gap: &mut Gapless) -> Result<(WireFormat, Vec<u8>), String> {
+        let job = &jobs[i];
+        let next = jobs.get(i + 1).filter(|n| same_run(job, n) && !self.cancels.is(n.id));
+        match (job.mode, job.atrac) {
+            (RecMode::Sp, None) => {
+                let (format, mut data) = self.prepare_audio(job)?;
+                // The end of the track before, which didn't fill a frame.
+                if let Some((for_id, mut carry)) = gap.carry.take() {
+                    if for_id == job.id {
+                        carry.extend_from_slice(&data);
+                        data = carry;
+                    }
+                }
+                // This track's own unfinished frame goes on to the next.
+                if let Some(n) = next {
+                    let rest = sp_whole_frames(&mut data);
+                    if !rest.is_empty() {
+                        gap.carry = Some((n.id, rest));
+                    }
+                }
+                Ok((format, data))
+            }
+            (RecMode::Lp2 | RecMode::Lp4, None) => {
+                let kind = if job.mode == RecMode::Lp2 { AtracKind::Lp2 } else { AtracKind::Lp4 };
+                let wire = if kind == AtracKind::Lp2 { WireFormat::LP2 } else { WireFormat::LP4 };
+                if let Some(d) = gap.encoded.remove(&job.id) {
+                    return Ok((wire, d));
+                }
+                if next.is_none() {
+                    return self.prepare_audio(job);
+                }
+                // Encode this track and the rest of its album as one piece.
+                let mut run: Vec<&SendJob> = vec![job];
+                for n in &jobs[i + 1..] {
+                    if !same_run(job, n) {
+                        break;
+                    }
+                    if !self.cancels.is(n.id) {
+                        run.push(n);
+                    }
+                }
+                let label = if kind == AtracKind::Lp2 { "LP2" } else { "LP4" };
+                self.send(Ev::JobStage(job.id, format!("Encoding {} tracks in {label} as one (gapless)", run.len())));
+                let paths: Vec<PathBuf> = run.iter().filter_map(|j| j.path.clone()).collect();
+                let count = paths.len().max(1);
+                let album = crate::encoder::encode_album(&paths, crate::encoder::codec_arg(kind), &job.encoder, &mut |k| {
+                    self.send(Ev::JobProgress(job.id, k as f32 / count as f32));
+                })?;
+                let frame = if kind == AtracKind::Lp2 { 384 } else { 192 };
+                if album.codec != 0 || album.frame_size != frame {
+                    return Err(format!("The encoder didn't produce {label} audio"));
+                }
+                for (j, data) in run.iter().zip(album.tracks) {
+                    gap.encoded.insert(j.id, data);
+                }
+                gap.encoded.remove(&job.id).ok_or_else(|| "The album's encoding came out short".to_string()).map(|d| (wire, d))
+            }
+            _ => self.prepare_audio(job),
+        }
     }
 
     /// Turn a music file into what the recorder takes: PCM for SP, ATRAC3 for LP2/LP4.
@@ -1398,6 +1497,34 @@ fn recalc(disc: &mut DiscInfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SP gapless: each track but the last ends on a whole frame, the rest
+    /// carried into the next, and not a sample is lost or added.
+    #[test]
+    fn sp_gapless_keeps_every_sample() {
+        let tracks: Vec<Vec<u8>> = [5000usize, 3000, 1000, 7000].iter().enumerate().map(|(k, n)| vec![k as u8 + 1; *n]).collect();
+        let mut carry: Vec<u8> = Vec::new();
+        let mut sent: Vec<Vec<u8>> = Vec::new();
+        for (k, t) in tracks.iter().enumerate() {
+            let mut data = std::mem::take(&mut carry);
+            data.extend_from_slice(t);
+            if k + 1 < tracks.len() {
+                carry = sp_whole_frames(&mut data);
+            }
+            sent.push(data);
+        }
+        for s in &sent[..3] {
+            assert_eq!(s.len() % SP_FRAME, 0, "{}", s.len());
+        }
+        let all_in: Vec<u8> = tracks.concat();
+        assert_eq!(sent.concat(), all_in);
+        assert_eq!(sent.iter().map(Vec::len).collect::<Vec<_>>(), vec![4096, 2048, 2048, 7808]);
+
+        let job = |id: u64, run: Option<u64>| SendJob { id, path: Some("a.flac".into()), title: String::new(), secs: 1.0, mode: RecMode::Sp, atrac: None, encoder: String::new(), run };
+        assert!(same_run(&job(1, Some(1)), &job(2, Some(1))));
+        assert!(!same_run(&job(1, Some(1)), &job(2, Some(2))));
+        assert!(!same_run(&job(1, None), &job(2, None)));
+    }
 
     /// Lists the recorders on this computer's USB without opening them
     /// (run by hand: cargo test lists_plugged_in -- --ignored --nocapture).

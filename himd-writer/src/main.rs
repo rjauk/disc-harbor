@@ -14,6 +14,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod crypto;
+mod mp3;
 mod scsi;
 mod write;
 

@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 use crate::crypto;
+use crate::mp3;
 use crate::scsi::{Drive, ScsiError};
 
 const BLOCK_SIZE: usize = 0x4000;
@@ -40,6 +41,8 @@ pub enum Format {
     Atrac3plus,
     /// ATRAC3 frames (LP2: 384-byte frames, LP4: 192-byte frames).
     Atrac3,
+    /// An MP3 file, put on the disc as it is (see mp3.rs).
+    Mp3,
 }
 
 /// A track ready to go onto the disc: audio already in the disc's format.
@@ -62,6 +65,8 @@ impl Prepared {
             Format::Pcm => (0x80, [6, 40, 7, 0, 0]),
             Format::Atrac3plus => (1, [0, 0x20 | 0x08, (self.frame_size / 8 - 1) as u8, 0, 0]),
             Format::Atrac3 => (0, [if self.frame_size == 192 { 2 } else { 0 }, 0x20, (self.frame_size / 8) as u8, 0, 0]),
+            // Worked out from the file's frames when it's written.
+            Format::Mp3 => (1, [3, 0, 0x80, 0, 0]),
         }
     }
 }
@@ -419,6 +424,14 @@ impl Disc {
 
     fn path(&self, stem: &str) -> PathBuf {
         find_file(&self.dir, &named(stem, self.datanum)).unwrap_or_else(|| self.dir.join(named(stem, self.datanum)))
+    }
+
+    /// The disc's id, kept in the MAC list.
+    fn disc_id(&self) -> Result<[u8; 16], String> {
+        let mut f = std::fs::File::open(self.path("MCLIST")).map_err(|e| format!("Couldn't open the disc's MAC list: {e}"))?;
+        let mut id = [0u8; 16];
+        f.seek(SeekFrom::Start(0x40)).and_then(|_| f.read_exact(&mut id)).map_err(|e| format!("Couldn't read the disc's id: {e}"))?;
+        Ok(id)
     }
 
     fn save_index(&self) -> Result<(), String> {
@@ -873,8 +886,141 @@ pub fn disk_space(root: &Path) -> Option<(u64, u64)> {
     }
 }
 
+/// Write an MP3 track as it is: its frames packed into blocks, scrambled
+/// with the track's key, and its entry in the track list (as himd-js's
+/// uploadMP3Track). MP3 tracks aren't signed. Returns the track's slot.
+fn write_mp3_track(disc: &mut Disc, root: &Path, t: &Prepared, progress: &mut dyn FnMut(f32), cancelled: &dyn Fn() -> bool) -> Result<u16, String> {
+    let file = std::fs::read(&t.data_file).map_err(|e| format!("Couldn't read the MP3 file: {e}"))?;
+    let frames = mp3::frames(&file)?;
+    let groups = mp3::blocks(&frames, AUDIO_SIZE);
+    let blocks = groups.len();
+    if let Some(free) = free_space(root) {
+        if (blocks * BLOCK_SIZE) as u64 + (1 << 20) > free {
+            return Err("Not enough space left on the Hi-MD disc".into());
+        }
+    }
+    let slot = disc.index.next_free_slot();
+    if slot == 0 || slot > 2047 {
+        return Err("The disc's track list is full".into());
+    }
+    let key = mp3::track_key(slot, &disc.disc_id()?);
+    let codec = mp3::codec_bytes(&frames);
+    let rate = mp3::RATES[(codec[2] >> 6) as usize % 3] as f64;
+    let secs = (frames.len() as f64 * mp3::SAMPLES_PER_FRAME as f64 / rate).min(65535.0) as u16;
+    let mut content_id = [0u8; 20];
+    content_id[..4].copy_from_slice(&[2, 3, 0, 0]);
+    content_id[4..12].copy_from_slice(&crypto::random8());
+    content_id[12..20].copy_from_slice(&crypto::random8());
+    let lo32 = be32(&content_id, 16);
+
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(disc.path("ATDATA")).map_err(|e| format!("Couldn't open the disc's audio file: {e}"))?;
+    let len = f.seek(SeekFrom::End(0)).map_err(|e| format!("Couldn't use the disc's audio file: {e}"))? as usize;
+    if len % BLOCK_SIZE != 0 {
+        return Err("The disc's audio file has an unexpected size; not writing to it".into());
+    }
+    let first_block = len / BLOCK_SIZE;
+    if first_block + blocks > 0xffff {
+        return Err("The Hi-MD disc is full".into());
+    }
+    let undo = |f: &std::fs::File, why: String| -> String {
+        match f.set_len(len as u64).and_then(|_| f.sync_all()) {
+            Ok(()) => why,
+            Err(e) => format!("{why} (tidying up the disc's audio file also failed: {e})"),
+        }
+    };
+    if let Err(e) = f.set_len((len + blocks * BLOCK_SIZE) as u64) {
+        return Err(undo(&f, disc_error("Making room on the disc failed", &e)));
+    }
+    if let Err(e) = f.seek(SeekFrom::Start(len as u64)) {
+        return Err(undo(&f, disc_error("Writing to the disc failed", &e)));
+    }
+    const RUN: usize = 64;
+    let mut run: Vec<u8> = Vec::with_capacity(RUN * BLOCK_SIZE);
+    let mut block = vec![0u8; BLOCK_SIZE];
+    let mut last_frames = 0usize;
+    for (n, group) in groups.iter().enumerate() {
+        if cancelled() {
+            return Err(undo(&f, CANCELLED.into()));
+        }
+        block.fill(0);
+        let mut at = 32;
+        for fr in group.iter() {
+            block[at..at + fr.len].copy_from_slice(&file[fr.start..fr.start + fr.len]);
+            at += fr.len;
+        }
+        let size = at - 32;
+        mp3::scramble(&mut block[32..32 + AUDIO_SIZE], size, &key);
+        last_frames = group.len();
+        block[0..4].copy_from_slice(b"SMPA");
+        set16(&mut block, 4, group.len() as u16);
+        set16(&mut block, 6, 3);
+        set16(&mut block, 8, size as u16);
+        block[12..16].copy_from_slice(&(n as u32).to_be_bytes());
+        block[16368..16372].copy_from_slice(b"SMPA");
+        set16(&mut block, 16374, 3);
+        block[16376..16380].copy_from_slice(&lo32.to_be_bytes());
+        block[16380..16384].copy_from_slice(&(n as u32).to_be_bytes());
+        run.extend_from_slice(&block);
+        if run.len() >= RUN * BLOCK_SIZE || n + 1 == blocks {
+            if let Err(e) = f.write_all(&run) {
+                return Err(undo(&f, disc_error("Writing to the disc failed", &e)));
+            }
+            run.clear();
+            progress(((n + 1) as f32 / blocks as f32).min(0.99));
+        }
+    }
+    if let Err(e) = f.sync_all() {
+        return Err(undo(&f, disc_error("Writing to the disc failed", &e)));
+    }
+    if last_frames > 255 {
+        return Err(undo(&f, "This MP3's frames are too small for the disc's format".into()));
+    }
+    let last_block = first_block + blocks - 1;
+
+    let mut entry = [0u8; 0x50];
+    entry[14] = 1; // number on its album
+    entry[32] = 1; // ATRAC3plus or MPEG
+    entry[33..36].copy_from_slice(&[3, 0, codec[0]]);
+    entry[44..46].copy_from_slice(&codec[1..]);
+    set16(&mut entry, 40, secs);
+    entry[42] = 0x10; // lt
+    entry[43] = 1; // dest
+    entry[48..68].copy_from_slice(&content_id);
+    entry[76] = 1; // xcc
+    entry[77] = 0; // ct
+    entry[78] = 0x40; // cc
+    entry[79] = 0; // cn
+    let before = disc.index.tif.clone();
+    let mut add = || -> Result<(), String> {
+        // himd-js gives an MP3 fragment's last frame as the last block's frame count.
+        let frag = disc.index.add_fragment(&[0; 8], first_block as u16, last_block as u16, last_frames as u8)?;
+        set16(&mut entry, 36, frag);
+        let title = disc.index.add_string(&t.title, 8)?;
+        let artist = disc.index.add_string(&t.artist, 9)?;
+        let album = disc.index.add_string(&t.album, 10)?;
+        set16(&mut entry, 8, title);
+        set16(&mut entry, 10, artist);
+        set16(&mut entry, 12, album);
+        disc.index.add_track(entry)?;
+        Ok(())
+    };
+    if let Err(e) = add() {
+        disc.index = Index::new(before)?;
+        return Err(undo(&f, e));
+    }
+    drop(f);
+    progress(1.0);
+    Ok(slot)
+}
+
 /// Write one track's blocks and add it to the track list.
 fn write_track(disc: &mut Disc, session: &mut Session, root: &Path, t: &Prepared, progress: &mut dyn FnMut(f32), cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    if t.format == Format::Mp3 {
+        // Not signed: its place in the MAC list is cleared.
+        let slot = write_mp3_track(disc, root, t, progress, cancelled)?;
+        session.macs[(slot as usize - 1) * 8..(slot as usize) * 8].fill(0);
+        return Ok(());
+    }
     let data = std::fs::read(&t.data_file).map_err(|e| format!("Couldn't read the prepared audio: {e}"))?;
     let fs = t.frame_size;
     if fs == 0 {
@@ -1040,6 +1186,9 @@ fn is_disc_problem(e: &str) -> bool {
 /// error if nothing could be done.
 /// `cancelled(i)` says whether track i should be skipped or stopped.
 pub fn write_batch(root: &Path, tracks: &[Prepared], progress: &mut dyn FnMut(usize, f32), cancelled: &dyn Fn(usize) -> bool) -> Result<Vec<Result<(), String>>, BatchError> {
+    if !tracks.is_empty() && tracks.iter().all(|t| t.format == Format::Mp3) {
+        return write_mp3_batch(root, tracks, progress, cancelled);
+    }
     let mut disc = Disc::open(root).map_err(BatchError::Failed)?;
     let drive = match Drive::open(root) {
         Ok(d) => d,
@@ -1089,6 +1238,51 @@ pub fn write_batch(root: &Path, tracks: &[Prepared], progress: &mut dyn FnMut(us
         let msg = format!("Finishing the disc failed: {e}");
         return Ok(results.into_iter().map(|r| r.and(Err(msg.clone()))).collect());
     }
+    Ok(results)
+}
+
+/// A batch of MP3 tracks only. They aren't signed, so there's no handshake
+/// with the recorder (and Windows doesn't ask for an administrator): the
+/// audio goes into the audio file and the entries into the track list.
+fn write_mp3_batch(root: &Path, tracks: &[Prepared], progress: &mut dyn FnMut(usize, f32), cancelled: &dyn Fn(usize) -> bool) -> Result<Vec<Result<(), String>>, BatchError> {
+    let mut disc = Disc::open(root).map_err(BatchError::Failed)?;
+    log(&format!("MP3 write of {} track(s) on {}: files {:02X}, {} tracks before", tracks.len(), root.display(), disc.datanum, disc.index.track_count()));
+    let snap = Snapshot::take(&disc, "write").map_err(|e| {
+        log(&format!("  stopped: {e}"));
+        BatchError::Failed(e)
+    })?;
+    let mut results = Vec::new();
+    let mut stop: Option<String> = None;
+    for (i, t) in tracks.iter().enumerate() {
+        if cancelled(i) {
+            results.push(Err(CANCELLED.to_string()));
+            continue;
+        }
+        if let Some(why) = &stop {
+            results.push(Err(format!("Not written: {why}")));
+            continue;
+        }
+        let r = write_mp3_track(&mut disc, root, t, &mut |f| progress(i, f), &|| cancelled(i)).map(|_| ());
+        log(&format!("  track {}: {}", i + 1, match &r {
+            Ok(()) => "written".to_string(),
+            Err(e) => e.clone(),
+        }));
+        if let Err(e) = &r {
+            if is_disc_problem(e) {
+                stop = Some(if e.contains("full") { "the disc is full".into() } else { "an earlier track hit a bad spot on the disc".into() });
+            }
+        }
+        results.push(r);
+    }
+    if let Err(e) = disc.save_index() {
+        log(&format!("  saving the track list failed: {e}"));
+        let msg = match snap.restore(&mut disc) {
+            Ok(()) => format!("Saving the track list failed: {e}. The disc was put back the way it was before."),
+            Err(e2) => format!("Saving the track list failed: {e}. Putting the disc back also failed ({e2})."),
+        };
+        return Ok(results.into_iter().map(|r| r.and(Err(msg.clone()))).collect());
+    }
+    log("  track list saved");
     Ok(results)
 }
 
@@ -1299,6 +1493,63 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("ATDATA01.HMA")).unwrap(), vec![7u8; BLOCK_SIZE]);
         assert!(!dir.join("MCLIST02.HMA").exists());
         assert!(read_disc(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An MP3 goes on as it is, with no recorder handshake: its blocks
+    /// unscramble back to exactly the file's music frames.
+    #[test]
+    fn writes_an_mp3_as_it_is() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("dh-himd-mp3-{stamp}"));
+        let dir = root.join("HMDHIFI");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("TRKIDX03.HMA"), &blank_index().tif).unwrap();
+        std::fs::write(dir.join("ATDATA03.HMA"), vec![5u8; BLOCK_SIZE]).unwrap();
+        let mut ml = vec![0u8; 0x70 + MACS_SIZE];
+        ml[0x40..0x50].copy_from_slice(&[0xA5; 16]);
+        std::fs::write(dir.join("MCLIST03.HMA"), &ml).unwrap();
+        let mp3 = mp3::tests::sample_mp3(100);
+        let data_file = root.join("song.mp3");
+        std::fs::write(&data_file, &mp3).unwrap();
+        let t = Prepared { title: "As it is".into(), artist: "Disc Harbor".into(), album: "Tests".into(), format: Format::Mp3, frame_size: 0, data_file };
+        // No recorder: an all-MP3 batch doesn't need one.
+        let r = write_batch(&root, &[t], &mut |_, _| {}, &|_| false).unwrap_or_else(|_| panic!("batch failed"));
+        assert!(r[0].is_ok(), "{:?}", r[0]);
+        assert_eq!(std::fs::read(dir.join("MCLIST03.HMA")).unwrap(), ml, "MAC list untouched");
+
+        let list = read_disc(&root);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "As it is");
+        assert_eq!(list[0].ci, [3, 0, 0x80]);
+        let tif = std::fs::read(dir.join("TRKIDX03.HMA")).unwrap();
+        let e = &tif[0x8000 + 0x50..0x8000 + 0xa0];
+        assert_eq!(e[32], 1);
+        assert_eq!(&e[44..46], &[0xD9, 0x10]);
+        assert_eq!(be16(e, 40), (100.0 * 1152.0 / 44100.0) as u16);
+        assert_eq!(&e[48..52], &[2, 3, 0, 0]);
+        assert_eq!(&e[16..32], &[0; 16], "no key or signature");
+        let frag = be16(e, 36) as usize;
+        let f = &tif[0x30000 + 0x10 * frag..0x30000 + 0x10 * frag + 16];
+        let (first, last) = (be16(f, 8) as usize, be16(f, 10) as usize);
+        assert_eq!((first, last), (1, 3), "after the block already there");
+        let key = mp3::track_key(1, &[0xA5; 16]);
+        let at = std::fs::read(dir.join("ATDATA03.HMA")).unwrap();
+        let mut back = Vec::new();
+        let mut frames = 0;
+        for b in first..=last {
+            let mut blk = at[b * BLOCK_SIZE..(b + 1) * BLOCK_SIZE].to_vec();
+            assert_eq!(&blk[0..4], b"SMPA");
+            assert_eq!(&blk[16368..16372], b"SMPA");
+            let size = be16(&blk, 8) as usize;
+            frames += be16(&blk, 4) as usize;
+            mp3::scramble(&mut blk[32..32 + AUDIO_SIZE], size, &key);
+            back.extend_from_slice(&blk[32..32 + size]);
+        }
+        assert_eq!(f[13] as usize, 100 - 2 * 39, "frames in the last block");
+        assert_eq!(frames, 100);
+        let music: Vec<u8> = mp3::frames(&mp3).unwrap().iter().flat_map(|fr| mp3[fr.start..fr.start + fr.len].to_vec()).collect();
+        assert_eq!(back, music);
         let _ = std::fs::remove_dir_all(&root);
     }
 

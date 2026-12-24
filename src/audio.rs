@@ -365,8 +365,11 @@ pub fn decode_stream(path: &Path, sink: &mut dyn FnMut(u32, &[f32]) -> bool) -> 
     if let Some(ext) = path.extension() {
         hint.with_extension(&ext.to_string_lossy());
     }
+    // Gapless: leave out the silence MP3 encoders add at the start and end
+    // (from the file's encoder info), so albums run on without a gap.
+    let opts = FormatOptions { enable_gapless: true, ..Default::default() };
     let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .format(&hint, mss, &opts, &MetadataOptions::default())
         .map_err(|e| format!("This file type isn't supported: {e}"))?;
     let mut format = probed.format;
     let track = format

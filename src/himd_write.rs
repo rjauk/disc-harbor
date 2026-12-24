@@ -46,10 +46,12 @@ pub enum HimdMode {
     Lp2,
     /// ATRAC3 at 66 kbps.
     Lp4,
+    /// MP3 files exactly as they are (Hi-MD recorders play MP3).
+    Mp3,
 }
 
 impl HimdMode {
-    pub const ALL: [HimdMode; 4] = [HimdMode::Pcm, HimdMode::Atrac3Plus352, HimdMode::Lp2, HimdMode::Lp4];
+    pub const ALL: [HimdMode; 5] = [HimdMode::Pcm, HimdMode::Atrac3Plus352, HimdMode::Lp2, HimdMode::Lp4, HimdMode::Mp3];
 
     pub fn short(self) -> &'static str {
         match self {
@@ -57,6 +59,7 @@ impl HimdMode {
             HimdMode::Atrac3Plus352 => "ATRAC3plus 352",
             HimdMode::Lp2 => "LP2",
             HimdMode::Lp4 => "LP4",
+            HimdMode::Mp3 => "MP3 as is",
         }
     }
     pub fn label(self) -> &'static str {
@@ -65,6 +68,7 @@ impl HimdMode {
             HimdMode::Atrac3Plus352 => "ATRAC3plus 352 kbps",
             HimdMode::Lp2 => "LP2 (ATRAC3 132 kbps)",
             HimdMode::Lp4 => "LP4 (ATRAC3 66 kbps)",
+            HimdMode::Mp3 => "MP3 as is (no conversion)",
         }
     }
     pub fn note(self) -> &'static str {
@@ -73,20 +77,38 @@ impl HimdMode {
             HimdMode::Atrac3Plus352 => "Near-CD, about 6.5 h per 1 GB disc",
             HimdMode::Lp2 => "About 17 h per 1 GB disc",
             HimdMode::Lp4 => "About 34 h per 1 GB disc",
+            HimdMode::Mp3 => "MP3 files go on exactly as they are: nothing lost",
         }
     }
-    /// Bytes of disc per second of music (for estimates).
+    /// Bytes of disc per second of music (for estimates; MP3: at 320 kbps,
+    /// the most an MP3 uses; the files' own sizes are used where known).
     pub fn bytes_per_sec(self) -> f64 {
         match self {
             HimdMode::Pcm => 176_400.0,
             HimdMode::Atrac3Plus352 => 44_100.0,
             HimdMode::Lp2 => 16_538.0,
             HimdMode::Lp4 => 8_269.0,
+            HimdMode::Mp3 => 40_000.0,
         }
     }
     pub fn needs_encoder(self) -> bool {
-        self != HimdMode::Pcm
+        !matches!(self, HimdMode::Pcm | HimdMode::Mp3)
     }
+    /// Can this format be written on this computer? MP3s only need the
+    /// disc's files (they aren't signed), so they work everywhere; the
+    /// others need the recorder's signing commands, sent through Windows.
+    pub fn writable_here(self) -> bool {
+        self == HimdMode::Mp3 || cfg!(target_os = "windows")
+    }
+    /// The format to start with: on Windows PCM; elsewhere the one that can be written.
+    pub fn first_choice() -> HimdMode {
+        if cfg!(target_os = "windows") { HimdMode::Pcm } else { HimdMode::Mp3 }
+    }
+}
+
+/// Can this file go onto a Hi-MD disc as it is (an MP3)?
+pub fn is_mp3(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
 }
 
 /// The kind of audio in a prepared track (as the writer names it).
@@ -96,6 +118,8 @@ pub enum Format {
     Pcm,
     Atrac3plus,
     Atrac3,
+    /// An MP3 file as it is (the writer finds its frames).
+    Mp3,
 }
 
 /// A track ready to go onto the disc: audio already in the disc's format.
@@ -113,6 +137,18 @@ pub struct Prepared {
 
 /// Turn a music file into audio for the disc.
 pub fn prepare(path: &Path, mode: HimdMode, title: &str, artist: &str, album: &str, encoder: &str) -> Result<Prepared, String> {
+    if mode == HimdMode::Mp3 {
+        // A copy of the file as it is (the copy is removed after writing).
+        if !is_mp3(path) {
+            return Err("Not an MP3 file, so it can't go on as it is: choose PCM or an ATRAC format for it".into());
+        }
+        let dir = std::env::temp_dir().join("disc-harbor");
+        let _ = std::fs::create_dir_all(&dir);
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let data_file = dir.join(format!("himd-{stamp}.mp3"));
+        std::fs::copy(path, &data_file).map_err(|e| format!("Couldn't read the MP3 file: {e}"))?;
+        return Ok(Prepared { title: title.to_string(), artist: artist.to_string(), album: album.to_string(), format: Format::Mp3, frame_size: 0, data_file });
+    }
     let pcm = crate::audio::decode_to_cd_pcm(path)?;
     let (format, frame_size, data) = match mode {
         HimdMode::Pcm => {
@@ -129,6 +165,7 @@ pub fn prepare(path: &Path, mode: HimdMode, title: &str, artist: &str, album: &s
             }
             (Format::Atrac3plus, e.frame_size, e.data)
         }
+        HimdMode::Mp3 => unreachable!("handled above"),
         HimdMode::Lp2 | HimdMode::Lp4 => {
             let codec = if mode == HimdMode::Lp2 { "atrac3" } else { "atrac3_lp4" };
             let e = crate::encoder::encode_pcm_codec(&pcm, codec, encoder)?;
@@ -138,6 +175,43 @@ pub fn prepare(path: &Path, mode: HimdMode, title: &str, artist: &str, album: &s
             (Format::Atrac3, e.frame_size, e.data)
         }
     };
+    stage(format, frame_size, data, title, artist, album)
+}
+
+/// Gapless albums: tracks that follow on in an album, encoded as one piece
+/// and cut apart at the nearest frames (see `encoder::encode_album`), so the
+/// music runs on without a gap. PCM needs none of this: its frames are tiny.
+/// Each track is (file, title, artist, album). `reading(i)` is told as track
+/// `i` is read.
+pub fn prepare_album(tracks: &[(PathBuf, String, String, String)], mode: HimdMode, encoder: &str, reading: &mut dyn FnMut(usize)) -> Result<Vec<Prepared>, String> {
+    let (codec, format, want) = match mode {
+        HimdMode::Pcm | HimdMode::Mp3 => return tracks.iter().map(|(p, t, ar, al)| prepare(p, mode, t, ar, al, encoder)).collect(),
+        HimdMode::Atrac3Plus352 => ("atrac3plus", Format::Atrac3plus, 1),
+        HimdMode::Lp2 => ("atrac3", Format::Atrac3, 0),
+        HimdMode::Lp4 => ("atrac3_lp4", Format::Atrac3, 0),
+    };
+    let paths: Vec<PathBuf> = tracks.iter().map(|t| t.0.clone()).collect();
+    let album = crate::encoder::encode_album(&paths, codec, encoder, reading)?;
+    if album.codec != want {
+        return Err(format!("The encoder didn't produce {}", mode.short()));
+    }
+    let mut out = Vec::with_capacity(tracks.len());
+    for ((_, title, artist, alb), data) in tracks.iter().zip(album.tracks) {
+        match stage(format, album.frame_size, data, title, artist, alb) {
+            Ok(p) => out.push(p),
+            Err(e) => {
+                for p in &out {
+                    let _ = std::fs::remove_file(&p.data_file);
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Put a track's frames in a temporary file for the writer.
+fn stage(format: Format, frame_size: usize, data: Vec<u8>, title: &str, artist: &str, album: &str) -> Result<Prepared, String> {
     if frame_size == 0 || data.len() < frame_size {
         return Err("The track is too short".into());
     }
@@ -448,6 +522,7 @@ mod tests {
         assert_eq!(v["action"], "rename_track");
         assert_eq!(v["tracks"][0]["format"], "atrac3plus");
         assert_eq!(v["tracks"][0]["frame_size"], 2048);
+        assert_eq!(serde_json::to_value(Format::Mp3).unwrap(), "mp3");
         let o: Outcome = serde_json::from_str(r#"{"Done":[null,"Cancelled"]}"#).unwrap();
         assert!(matches!(o, Outcome::Done(v) if v[1].as_deref() == Some("Cancelled")));
         assert!(matches!(serde_json::from_str::<Outcome>(r#""NeedsAdmin""#).unwrap(), Outcome::NeedsAdmin));
