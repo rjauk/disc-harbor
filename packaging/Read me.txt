@@ -3,14 +3,15 @@ Disc Harbor - MiniDisc music manager
 
 Installing
 ----------
-1. Copy "Disc Harbor.exe" to the other computer (a USB stick, a shared
-   folder or e-mail all work) and double-click it.
+1. Unzip the download and double-click "Disc Harbor.exe". Keep
+   disc-harbor-himd.exe (the Hi-MD writer) in the same folder.
 2. Windows may say "Windows protected your PC", because the program isn't
    signed by a known publisher. Click "More info", then "Run anyway".
 3. Disc Harbor opens. Click "Install on this computer" at the top right,
    then "Install". It is copied into your own programs folder and added to
    the Start menu (and, if you tick the box, the desktop). No administrator
-   password is needed. The downloaded copy can then be deleted.
+   password is needed, and the Hi-MD writer is copied along with it. The
+   downloaded copy can then be deleted.
 
 You can also just run "Disc Harbor.exe" without installing it.
 
@@ -32,7 +33,26 @@ Disc Harbor can view them and write to them. Writing is done by
 disc-harbor-himd.exe, Disc Harbor's Hi-MD writer: a small separate program
 with its own licence (GPL version 2, see the Licences folder). Keep it in
 the same folder as Disc Harbor.exe. Windows asks for permission (admin)
-once each time music is written to a Hi-MD disc.
+once each time music is written to a Hi-MD disc, except for "MP3 as is",
+which needs none. Only newer Hi-MD recorders (from about 2005, such as
+the MZ-RH10, MZ-NH1 and MZ-RH1) play MP3 files.
+
+Updates
+-------
+Disc Harbor looks on GitHub once a day for a newer version (you can turn
+this off in Settings > Updates). When there is one, "Update available"
+appears at the top right. "Update now" downloads it, checks it arrived
+intact, puts it in place of this copy and starts it again; your music and
+settings are kept. It waits while music is being sent to a recorder, or a
+recording or CD rip is under way.
+
+Clean up library and the Recycle Bin
+------------------------------------
+Clean up library never deletes music straight away. Duplicate copies,
+leftovers from empty folders and tracks you delete from My Music go to
+Disc Harbor's Recycle Bin: a folder called "_Set aside by Disc Harbor" in
+your music folder (network drives have no Windows Recycle Bin). "Undo last
+clean-up" puts them back; "Empty Recycle Bin..." deletes them for good.
 
 Your music and settings
 -----------------------

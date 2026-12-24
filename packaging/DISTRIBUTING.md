@@ -1,10 +1,15 @@
-# Giving out Disc Harbor: Windows, Mac and Linux
+# Giving out Disc Harbor: Windows, Linux (and Mac)
 
 Disc Harbor is built for each system on that system. This computer can
-build the Windows version (double-click **packaging/Make package.cmd**). The Mac and
-Linux versions are built by **GitHub Actions**, GitHub's free build
-service, which builds all three every time you upload a change and, when
-you mark a new version, makes a download page with all three files.
+build the Windows version (double-click **packaging/Make package.cmd**). The
+Windows and Linux versions are built by **GitHub Actions**, GitHub's free
+build service, every time you upload a change and, when you mark a new
+version, it makes a download page with the files.
+
+> The Mac build is **paused for now**: GitHub kept having no Mac free to
+> build on, which held up whole releases. It only runs when started by hand
+> (Actions › *Build and release* › *Run workflow*, tick **macos**), and
+> releases don't wait for it.
 
 ## One-time set-up
 
@@ -20,14 +25,14 @@ you mark a new version, makes a download page with all three files.
    programs, the screenshots, and `.cargo/config.toml` (it holds this
    computer's Windows user name).
 4. On github.com, open the project's **Actions** tab: a build named
-   *Build and release* starts with each upload. A green tick means all
-   three systems built; the packages are under the run's **Artifacts** for
-   a week, handy for trying a Mac or Linux build before releasing it.
+   *Build and release* starts with each upload. A green tick means Windows
+   and Linux built; the packages are under the run's **Artifacts** for a
+   week, handy for trying a Linux build before releasing it.
 
 ### Or: let the assistant do the uploading (no GitHub Desktop needed)
 
 This computer already has Git and the GitHub command-line tool (`gh`), so
-the assistant can create the project on GitHub, upload it, watch the three
+the assistant can create the project on GitHub, upload it, watch the
 builds and fix what fails. It needs two things from you:
 
 1. **Sign in once.** Open a terminal (Start › "Terminal") and run
@@ -49,21 +54,26 @@ the saved changes (and version tags). It then opens the builds page.
 
 ## Releasing a new version
 
-1. In `Cargo.toml`, change `version = "0.1.0"` to the new number, e.g.
-   `0.2.0`. Commit (*"Version 0.2.0"*) and **Push** in GitHub Desktop.
+1. Change the version to the new number, e.g. `0.2.0`, in **both**
+   `Cargo.toml` and `himd-writer/Cargo.toml`, and add a "What's new"
+   section to `packaging/release-notes.md` (it becomes the release page's
+   text). Commit (*"Release 0.2.0"*) and **Push** in GitHub Desktop.
 2. In GitHub Desktop's **History**, right-click that commit › **Create
    Tag...**, name it `v0.2.0` (a `v` and the same number), then **Push
-   origin** again.
-3. The build runs (about 15 minutes). It checks the tag and the version
-   agree, then drafts a release with the three downloads and a checksum
-   file. On github.com open **Releases**, check the draft, and press
-   **Publish release**. Its address is the one to give people.
+   origin** again. Tags can't be moved or deleted afterwards, so check the
+   number first.
+3. The build runs (about 10 minutes). It checks the tag and the version
+   agree, then drafts a release with the downloads, the atracdenc source
+   and a checksum file. On github.com open **Releases**, check the draft,
+   and press **Publish release** (as the latest release). Its address is
+   the one to give people, and copies of Disc Harbor from 0.1.5 on offer
+   **Update now** to it.
 
 | Download | For |
 |---|---|
 | `DiscHarbor-0.2.0-windows-x64.zip` | Windows 10 and 11 |
-| `DiscHarbor-0.2.0-macos.dmg` | macOS 11 or newer, Apple silicon and Intel |
 | `disc-harbor-0.2.0-linux-x86_64.tar.gz` | 64-bit Linux (Ubuntu 22.04 or newer, and similar) |
+| `DiscHarbor-0.2.0-macos.dmg` | macOS 11 or newer, Apple silicon and Intel (paused, see above) |
 
 ## Warnings people will see (and how to remove them later)
 
@@ -81,7 +91,8 @@ the saved changes (and version tags). It then opens the builds page.
 
 - Windows: double-click `packaging/Make package.cmd` (or run `packaging\package.ps1`).
 - Linux: `bash packaging/package-linux.sh` (needs Rust, `build-essential`,
-  `pkg-config` and `libasound2-dev`).
+  `pkg-config`, `libasound2-dev`, and `cmake`, `curl` and `libsndfile1-dev`
+  to build the atracdenc it includes).
 - Mac: `bash packaging/package-macos.sh` (needs Rust and Xcode's command
   line tools).
 
@@ -89,11 +100,12 @@ Everything ends up in the `dist` folder.
 
 ## What differs between systems
 
-LP2/LP4's encoder is built in on Windows only; on a Mac or Linux the
-person installs atracdenc themselves (the Read me says how). Recording
-another app's sound, the USB driver set-up, installing from inside the
-and installing from inside the app are Windows-only. Everything else is
-the same everywhere.
+LP2/LP4's encoder (atracdenc) comes with the Windows and Linux versions;
+on a Mac the person installs it themselves (the Read me says how).
+Ripping CDs, recording another app's sound, the USB driver set-up and
+installing from inside the app are Windows-only. Writing to Hi-MD discs
+works on Windows and Linux (on a Mac, only "MP3 as is"). **Update now**
+works on Windows and Linux. Everything else is the same everywhere.
 
 ## The Hi-MD writer ships alongside
 

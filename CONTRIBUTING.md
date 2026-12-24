@@ -11,7 +11,7 @@ Please use **[New issue](https://github.com/rjauk/disc-harbor/issues/new/choose)
 1. **Fork** the project (the **Fork** button at the top of the GitHub page), then clone your fork.
 2. Build and test it: see [Building it yourself](README.md#building-it-yourself). `cargo test` should pass, and `cargo build` should give no warnings.
 3. Make your change on a branch of your fork, keeping it small and about one thing.
-4. Open a **pull request** against `main`, saying what it changes and why, and how you tried it (which recorder, which system). GitHub builds it on Windows, Linux and macOS.
+4. Open a **pull request** against `main`, saying what it changes and why, and how you tried it (which recorder, which system). GitHub builds it on Windows and Linux (the macOS build is paused for now).
 
 A few things to know:
 

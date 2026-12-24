@@ -132,9 +132,8 @@ impl App {
         let n = moved.len();
         if n > 0 {
             self.info(format!(
-                "Deleted {n} track{}: moved into the \"{}\" folder (Clean up library › Undo last clean-up puts {} back)",
+                "Deleted {n} track{}: moved into Disc Harbor's Recycle Bin (Clean up library › Undo last clean-up puts {} back)",
                 if n == 1 { "" } else { "s" },
-                cleanup::SET_ASIDE,
                 if n == 1 { "it" } else { "them" }
             ));
         }
@@ -200,7 +199,7 @@ impl App {
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(14.0));
-                        ui.label(format!("Moving {} of {n} into the set-aside folder...", (*done + 1).min(n)));
+                        ui.label(format!("Moving {} of {n} into the Recycle Bin...", (*done + 1).min(n)));
                     });
                 });
             return;
@@ -219,7 +218,7 @@ impl App {
                 ui.label(RichText::new(format!("Delete {what}?")).strong());
                 ui.add_space(4.0);
                 ui.label(format!(
-                    "{} moved out of My Music into the \"{}\" folder in your music folder, not the Recycle Bin. Nothing is lost: Clean up library › Undo last clean-up puts {} back, or you can empty that folder yourself later.",
+                    "{} moved out of My Music into Disc Harbor's Recycle Bin (the \"{}\" folder in your music folder). Nothing is lost: Clean up library › Undo last clean-up puts {} back, and Clean up library › Empty Recycle Bin deletes them for good when you're sure.",
                     if paths.len() == 1 { "The file is" } else { "The files are" },
                     cleanup::SET_ASIDE,
                     if paths.len() == 1 { "it" } else { "them" }

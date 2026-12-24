@@ -306,7 +306,7 @@ impl App {
                 });
             });
             ui.label(
-                RichText::new("Nothing changes until you press Apply. Changed tags are checked on a copy before the file is replaced, duplicates are moved to a \"_Set aside by Disc Harbor\" folder instead of being deleted (network drives have no Recycle Bin), and everything can be undone.")
+                RichText::new("Nothing changes until you press Apply. Changed tags are checked on a copy before the file is replaced, duplicates are moved to Disc Harbor's Recycle Bin (a folder in your music folder, because network drives have no Windows Recycle Bin) instead of being deleted, and everything can be undone.")
                     .size(11.5)
                     .color(DIM),
             );
@@ -467,16 +467,17 @@ impl App {
                     }
                     if !self.settings.folders.is_empty()
                         && ui
-                            .small_button("Open the set-aside folder")
-                            .on_hover_text(
-                                "Disc Harbor's Recycle Bin: extra copies the clean-up moved out of the way, and tracks deleted from My Music. My Music leaves them out. Once you're happy nothing is missing, Empty Recycle Bin deletes them for good.",
-                            )
+                            .small_button("Open the Recycle Bin")
+                            .on_hover_text(format!(
+                                "Disc Harbor's Recycle Bin (the \"{}\" folder in your music folder): extra copies the clean-up moved out of the way, and tracks deleted from My Music. My Music leaves them out. Once you're happy nothing is missing, Empty Recycle Bin deletes them for good.",
+                                cleanup::SET_ASIDE
+                            ))
                             .clicked()
                     {
                         // Checked only when asked: each look at a network drive takes a moment.
                         match self.settings.folders.iter().map(|f| f.join(cleanup::SET_ASIDE)).find(|d| d.is_dir()) {
                             Some(d) => crate::himd::open_in_file_browser(&d),
-                            None => self.clean.note = Some((DIM, "Nothing has been set aside yet.".into())),
+                            None => self.clean.note = Some((DIM, "The Recycle Bin is empty: nothing has been put in it yet.".into())),
                         }
                     }
                 });

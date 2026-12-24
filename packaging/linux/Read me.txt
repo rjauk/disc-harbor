@@ -22,16 +22,30 @@ not: sudo apt install libsndfile1). An atracdenc you installed yourself in
 
 What works on Linux
 -------------------
-Everything except the Windows-only parts: recording another app's sound
-(record from a line-in or USB deck instead) and the "Set up USB driver"
-button (the permission rule does that job).
+Everything except the Windows-only parts: ripping CDs (Windows only for
+now), recording another app's sound (record from a line-in or USB deck
+instead), "Install on this computer" (install.sh does that job) and the
+"Set up USB driver" button (the permission rule does that job).
 
 Hi-MD discs (new on Linux): viewing, renaming, and writing PCM, ATRAC and
 MP3 tracks work when the disc shows up as a drive. The permission rule
 also covers Hi-MD recorders; without it, Linux asks for your password when
 a batch is written. If the disc was mounted read-only, Disc Harbor asks for
 your password to make it writable. Try Hi-MD writing first with a disc
-whose music you have elsewhere.
+whose music you have elsewhere. Only newer Hi-MD recorders (from about
+2005, such as the MZ-RH10, MZ-NH1 and MZ-RH1) play MP3 files.
+
+Updates: Disc Harbor looks on GitHub once a day for a newer version (turn
+this off in Settings > Updates). "Update now" downloads it, checks it
+arrived intact, replaces the installed copy (and the atracdenc that came
+with it) and starts it again; your music and settings are kept. It waits
+while music is being sent or recorded. After an update, run install.sh
+from a new download only if its notes say the permission rule changed.
+
+Clean up library never deletes music straight away: duplicate copies,
+leftovers and tracks you delete go to Disc Harbor's Recycle Bin, a folder
+called "_Set aside by Disc Harbor" in your music folder. "Empty Recycle
+Bin..." in Clean up library deletes them for good.
 
 Your settings and the saved list of your music are kept in
 ~/.config/DiscHarbor.

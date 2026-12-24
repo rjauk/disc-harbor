@@ -47,7 +47,7 @@ impl App {
     /// The footer button.
     pub(super) fn bin_button(&mut self, ui: &mut egui::Ui, enabled: bool) {
         let tip = format!(
-            "Delete everything in the \"{}\" folder for good: the extra copies the clean-up moved out of the way, and tracks you deleted from My Music. You're shown how much there is and asked first.",
+            "Delete everything in Disc Harbor's Recycle Bin (the \"{}\" folder) for good: the extra copies the clean-up moved out of the way, and tracks you deleted from My Music. You're shown how much there is and asked first.",
             cleanup::SET_ASIDE
         );
         let label = match &self.clean.bin {
@@ -81,7 +81,7 @@ impl App {
                 if let Ok(BinEv::Counted(dirs, files, bytes)) = rx.try_recv() {
                     if files == 0 {
                         self.clean.bin = Bin::Idle;
-                        self.clean.note = Some((DIM, "The Recycle Bin is empty: nothing has been set aside.".into()));
+                        self.clean.note = Some((DIM, "The Recycle Bin is empty: nothing has been put in it yet.".into()));
                     } else {
                         self.clean.bin = Bin::Ask { dirs, files, bytes };
                     }
@@ -146,21 +146,21 @@ impl App {
             ui.label(RichText::new("Empty the Recycle Bin?").size(16.0).strong().color(TEXT));
             ui.add_space(6.0);
             ui.label(format!(
-                "This deletes the {n} file{} ({size}) in the \"{}\" folder, for good.",
+                "This deletes the {n} file{} ({size}) in Disc Harbor's Recycle Bin, the \"{}\" folder, for good.",
                 if n == 1 { "" } else { "s" },
                 cleanup::SET_ASIDE
             ));
             ui.add_space(4.0);
             ui.label(
                 RichText::new(
-                    "That folder is Disc Harbor's Recycle Bin: it holds the extra copies the clean-up moved out of the way, the hidden leftovers from empty folders, and the tracks and albums you deleted from My Music. They aren't in My Music any more.",
+                    "It holds the extra copies the clean-up moved out of the way, the hidden leftovers from empty folders, and the tracks and albums you deleted from My Music. They aren't in My Music any more.",
                 )
                 .size(12.5)
                 .color(DIM),
             );
             ui.add_space(4.0);
             ui.label(
-                RichText::new("This can't be undone. They don't go to Windows' Recycle Bin (a network drive has none), and \"Undo last clean-up\" can't bring them back afterwards. If you're not sure, open the folder and look first.")
+                RichText::new("This can't be undone. They don't go on to the computer's own Recycle Bin (a network drive has none), and \"Undo last clean-up\" can't bring them back afterwards. If you're not sure, open the Recycle Bin and look first.")
                     .size(12.5)
                     .color(AMBER),
             );
@@ -177,7 +177,7 @@ impl App {
                 if ui.button("Cancel").clicked() {
                     cancel = true;
                 }
-                if ui.small_button("Open the folder").on_hover_text("Look at what's in it first").clicked() {
+                if ui.small_button("Open the Recycle Bin").on_hover_text("Look at what's in it first").clicked() {
                     if let Some(d) = dirs.first() {
                         crate::himd::open_in_file_browser(d);
                     }

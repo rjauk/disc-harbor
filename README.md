@@ -37,14 +37,15 @@ Get the file for your computer from the **[latest release](https://github.com/rj
 
 ## What it does
 
-- **Send music to a MiniDisc** over USB (Net MD), in SP, LP2 or LP4, from MP3, FLAC, AAC/M4A, ALAC, Ogg Vorbis and WAV (and ATRAC files as they are). Rename, move, group and delete tracks, and name the disc.
+- **Send music to a MiniDisc** over USB (Net MD), in SP, LP2 or LP4, from MP3, FLAC, AAC/M4A, ALAC, Ogg Vorbis and WAV (and ATRAC files as they are). Rename, move, group and delete tracks, and name the disc. **Gapless albums** (off unless you switch it on) lets live albums, DJ mixes and classical play straight through, with no gap or click.
 - **Name a disc from its album.** Got a disc of untitled tracks? Type the album, and Disc Harbor finds it on MusicBrainz, compares the editions with the disc's track lengths, picks the best fit (even when a song was split in two or tracks are missing), and lets you check the names before writing them.
 - **My Music**: browse your music by artist, album, cover art or as one list. Play it first, then drag it onto the disc.
-- **Rip CDs** to FLAC or WAV, named from MusicBrainz, with covers.
-- **Record records and tapes** from a line-in or USB deck, cut into tracks at the gaps (or to the album's track lengths), and named, even by their sound (AcoustID).
-- **Clean up your library**: fix garbled text and messy names, find albums and covers, merge duplicate artists, sort files into Artist \ Album folders, and tidy empty folders. Nothing changes until you press Apply, and everything can be undone.
+- **Rip CDs** to FLAC or WAV, named from MusicBrainz, with covers (Windows for now).
+- **Record records and tapes** from a line-in or USB deck (or, on Windows, another app's sound), cut into tracks at the gaps (or to the album's track lengths), and named, even by their sound (AcoustID).
+- **Clean up your library**: fix garbled text and messy names, find albums and covers, merge duplicate artists, sort files into Artist \ Album folders, and tidy empty folders. Nothing changes until you press Apply, and everything can be undone. Duplicate copies, leftovers and tracks you delete aren't deleted straight away: they go to **Disc Harbor's Recycle Bin** (a `_Set aside by Disc Harbor` folder in your music folder, as network drives have no Recycle Bin of their own), and **Empty Recycle Bin** deletes them for good once you're sure.
 - **Edit tags**, one track or a whole album, with quick fixes for titles copied from file names, and mark compilations.
-- **Hi-MD discs** (Hi-MD recorders in Hi-MD mode): see what's on them, and on Windows and Linux write PCM, ATRAC3plus, LP2 and LP4 tracks to them (and MP3 files as they are), rename and erase. This is done by Disc Harbor's Hi-MD writer, a small separate program included in every download (see [LICENSES.md](LICENSES.md)). Hi-MD writing is new, so try it first with a disc whose music you have elsewhere.
+- **Hi-MD discs** (Hi-MD recorders in Hi-MD mode): see what's on them, and on Windows and Linux write PCM, ATRAC3plus, LP2 and LP4 tracks to them (and MP3 files as they are), rename and erase. This is done by Disc Harbor's Hi-MD writer, a small separate program included in every download (see [LICENSES.md](LICENSES.md)). Hi-MD writing is new, so try it first with a disc whose music you have elsewhere. Only newer Hi-MD recorders (from about 2005, such as the MZ-RH10, MZ-NH1 and MZ-RH1) play MP3; older ones like the MZ-NH700 list the tracks but can't play them.
+- **Updates**: Disc Harbor tells you when a new version is out. On Windows and Linux, **Update now** downloads it, checks it arrived intact and restarts into it, keeping your music and settings. It waits while music is being sent, recorded or ripped.
 
 | | |
 |---|---|
@@ -87,7 +88,7 @@ Select tracks (or a whole album) on the left, choose **SP** (best quality), **LP
 
 ### Recorders
 
-Disc Harbor talks to Net MD recorders over USB, including Sony's MZ-N and MZ-NH Walkmans (MZ-N510, N710, N910, N10, NH600, NH700, NH900, NH1 and others), MZ-RH710/910/10 and MZ-RH1, Net MD decks and hi-fi systems (MDS-JB980, MDS-S500, CMT ranges), and models from Aiwa, Sharp, Panasonic and Kenwood. Copying tracks back from the disc to the computer works with the MZ-RH1 only (a limit of the recorders themselves). Hi-MD Walkmans work in Net MD mode; in Hi-MD mode their discs show up as a drive, and Disc Harbor can view them and (on Windows) write to them. Windows asks for permission (admin) once per batch written to a Hi-MD disc.
+Disc Harbor talks to Net MD recorders over USB, including Sony's MZ-N and MZ-NH Walkmans (MZ-N510, N710, N910, N10, NH600, NH700, NH900, NH1 and others), MZ-RH710/910/10 and MZ-RH1, Net MD decks and hi-fi systems (MDS-JB980, MDS-S500, CMT ranges), and models from Aiwa, Sharp, Panasonic and Kenwood. Copying tracks back from the disc to the computer works with the MZ-RH1 only (a limit of the recorders themselves). Hi-MD Walkmans work in Net MD mode; in Hi-MD mode their discs show up as a drive, and Disc Harbor can view them and (on Windows and Linux) write to them. Windows asks for permission (admin) once per batch written to a Hi-MD disc (not for "MP3 as is"); Linux asks for your password when it has opened the disc read-only.
 
 ## Privacy
 
@@ -96,7 +97,7 @@ Disc Harbor has no accounts, adverts or tracking. It only goes online to look th
 - **MusicBrainz** (musicbrainz.org) for album, artist and track names: it's sent the album or artist you search for, or a CD's track layout.
 - **Cover Art Archive** (coverartarchive.org) for album covers.
 - **AcoustID** (api.acoustid.org) to name recordings by their sound, only if you enter your own free AcoustID key: it's sent a fingerprint of the recorded sound.
-- **GitHub** (api.github.com), once a day at most, to see if a new version of Disc Harbor is out. Nothing about you or your music is sent. You can turn this off in **Settings › Updates**.
+- **GitHub** (api.github.com), once a day at most, to see if a new version of Disc Harbor is out. Nothing about you or your music is sent. You can turn this off in **Settings › Updates**. When you press **Update now**, the new version is downloaded from GitHub.
 
 Your settings and the saved list of your music stay on your computer.
 
@@ -125,7 +126,7 @@ target/release/disc-harbor
 - **Linux** also needs a C compiler, `pkg-config` and the ALSA headers (Debian/Ubuntu: `sudo apt install build-essential pkg-config libasound2-dev`).
 - **Windows**: the program's icon is added when building with the GNU toolchain (`stable-x86_64-pc-windows-gnu`).
 - `cargo build` makes two programs: `disc-harbor` and its Hi-MD writer `disc-harbor-himd` (from [`himd-writer/`](himd-writer), GPL-2.0-only, [why](LICENSES.md)). Keep them in the same folder.
-- `cargo test` runs the tests. The scripts in [`packaging/`](packaging) make the downloads (see [DISTRIBUTING.md](packaging/DISTRIBUTING.md)), and GitHub Actions builds all three on every change.
+- `cargo test` runs the tests. The scripts in [`packaging/`](packaging) make the downloads (see [DISTRIBUTING.md](packaging/DISTRIBUTING.md)), and GitHub Actions builds the Windows and Linux versions on every change (the Mac build is paused).
 - Want to change something? Fork the project and send a pull request: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence

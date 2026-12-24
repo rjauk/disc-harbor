@@ -47,7 +47,7 @@ pub(super) fn tag_menu(ui: &mut egui::Ui, lib: &[LibTrack], tracks: Vec<usize>, 
         let label = super::delete::delete_label(lib, &tracks);
         if ui
             .button(RichText::new(format!("🗑 {label}...")).color(RED))
-            .on_hover_text("Take it out of My Music: the files are moved into the \"_Set aside by Disc Harbor\" folder, not deleted, so it can be undone")
+            .on_hover_text("Take it out of My Music: the files are moved into Disc Harbor's Recycle Bin, not deleted, so it can be undone")
             .clicked()
         {
             ui.ctx().data_mut(|d| d.insert_temp(request_id(), Some(TagRequest::Delete(tracks))));

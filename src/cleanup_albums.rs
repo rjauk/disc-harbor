@@ -387,7 +387,7 @@ fn combine_fix(unit: &[&(PathBuf, Vec<&Want>)], name: &str, roots: &[PathBuf]) -
         kind: Kind::SplitAlbum,
         summary: format!("{name}: {n} track{} in another folder  →  {}", plural(n), main.0.display()),
         detail: format!(
-            "These tracks carry the album name \"{name}\" but sit in another folder, so My Music shows the album more than once (under different artists). Their track numbers fill gaps in the album, so they're moved into its folder; a folder left with no music goes to the set-aside folder.\n\n{}",
+            "These tracks carry the album name \"{name}\" but sit in another folder, so My Music shows the album more than once (under different artists). Their track numbers fill gaps in the album, so they're moved into its folder; a folder left with no music goes to the Recycle Bin.\n\n{}",
             lines.join("\n")
         ),
         action: Action::Combine { files, root },

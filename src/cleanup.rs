@@ -96,10 +96,10 @@ impl Kind {
             Kind::AlbumName => "Album names copied from a download's folder (\"Cee-Lo.Green-The.Lady.Killer-(Retail)-2010-[NoFS]\" becomes \"The Lady Killer\"), and small slips like \"Name, (Volume 1)\" or doubled spaces. Download names are ticked only when the artist's name was found at the front and taken off; check the others first.",
             Kind::SplitAlbum => "One album that My Music shows more than once. Spelled different ways (\"Anthems 90s\" / \"Anthems: 90s\"): every track gets the spelling most of them have. Or with some tracks in another folder (a track saved on its own under its artist, or a second CD in a folder of its own), so the album shows under two artists: the tracks are moved into the album's folder. That's suggested only when their track numbers fit together, so two different albums of the same name (say a film's score and its songs) are left apart. And songs with no album name in a folder where all the other songs share one: they get that album's name (and its CD number), unless their track number is already taken there.",
             Kind::AlbumFound => "Songs with no album: MusicBrainz is asked which album each one comes from (about one a second, so this takes a while; only when \"Find missing albums on MusicBrainz\" is on). The artist's own album is preferred over singles and compilations. The album and track number are filled in, and the artist and title too where they were missing or cut short (\"Everclear - father of mine\" becomes \"Father of Mine\" by Everclear). Ticked only when the title, artist and length all match.",
-            Kind::PutBack => "Songs that an earlier clean-up set aside although their album has no other copy (for example an album track set aside because a soundtrack has the same song). Each is moved back into its album's folder; undo moves it out again.",
+            Kind::PutBack => "Songs that an earlier clean-up moved to the Recycle Bin although their album has no other copy (for example an album track moved there because a soundtrack has the same song). Each is moved back into its album's folder; undo moves it out again.",
             Kind::MixedUp => "Files in one folder named \"Song\", \"Song (2)\", \"Song (3)\"... that all carry the same title, artist and track number although their lengths differ, so they are different recordings: a tagging program matched them to one track and named the files after it. They are never treated as duplicates, and count once when deciding which artist's folder an album goes in. Five or more are different songs whose real names are lost from the tags and file names alike: the fix (ticked) marks them \"Unidentified track 1\", \"2\"... by \"Unknown artist\" so they stop passing as one song; play them to find out what they are. Two to four are most likely other versions of the song (live, demo, remix): the fix (not ticked) adds \"(version 2)\"... to the later ones' titles. Undo puts the old tags back.",
-            Kind::Duplicate => "The same song more than once (same artist and title, and the same length to within 3 seconds). The better copy is kept (lossless first, then the bigger file); the others are moved into a \"_Set aside by Disc Harbor\" folder inside your music folder, not deleted. When one album is split over two folders, the copy kept is the one with the rest of the album, so the album ends up whole in one place. The same song on different albums (say an album and a soundtrack) isn't a duplicate: each album keeps its copy. My Music leaves set-aside copies out.",
-            Kind::EmptyFolder => "Folders with no music or other files left in them, however deep - including a CD's old folder with only its cover picture left after its music was sorted away. Pictures, and hidden files that Windows and music players leave behind (Windows Media Player's AlbumArt pictures and Folder.jpg, Thumbs.db, desktop.ini), don't count as something to keep there: they're moved into the \"_Set aside by Disc Harbor\" folder, not deleted. The folders are removed; undo puts them, and anything moved out of them, back.",
+            Kind::Duplicate => "The same song more than once (same artist and title, and the same length to within 3 seconds). The better copy is kept (lossless first, then the bigger file); the others are moved into Disc Harbor's Recycle Bin (the \"_Set aside by Disc Harbor\" folder inside your music folder), not deleted. When one album is split over two folders, the copy kept is the one with the rest of the album, so the album ends up whole in one place. The same song on different albums (say an album and a soundtrack) isn't a duplicate: each album keeps its copy. My Music leaves out what's in the Recycle Bin.",
+            Kind::EmptyFolder => "Folders with no music or other files left in them, however deep - including a CD's old folder with only its cover picture left after its music was sorted away. Pictures, and hidden files that Windows and music players leave behind (Windows Media Player's AlbumArt pictures and Folder.jpg, Thumbs.db, desktop.ini), don't count as something to keep there: they're moved into Disc Harbor's Recycle Bin, not deleted. The folders are removed; undo puts them, and anything moved out of them, back.",
             Kind::Reorganise => "Moves each album into Artist \\ Album \\ 01 - Title. An album always stays together in one folder: albums by several artists (compilations) go into \"Compilation Albums\", with each artist in the file name; compilations already in a \"Various Artists\" folder are moved there too. Pictures and other files go along when the old folder held only that album. Uses the names after any name fixes you apply at the same time. WMA music is sorted and tagged too, although My Music can't play it, so albums left at the top of your music folder or inside a second folder of the same name are found.",
             Kind::Cover => "Albums with no cover picture, neither in their folder nor inside their tracks: MusicBrainz is asked for the album (about one a second, only when \"Find missing album covers\" is on) and its front cover comes from the Cover Art Archive. It is saved as cover.jpg in the album's folder (after any moves into Artist \\ Album folders), where the Cover Art view and most music players find it. The music files aren't changed; undo removes the picture. Albums that share a folder with other albums, and \"Unknown album\", are left out. What's learned is remembered for next time: folders that have a cover aren't looked in again for two months, covers found are listed again at once without asking, and albums MusicBrainz doesn't have are asked about again after a month. When MusicBrainz is busy, those albums are asked about again more slowly at the end, and then in the background (one every few seconds), joining this list as they're found.",
         }
@@ -983,7 +983,7 @@ fn duplicate_fixes(tracks: &[&LibTrack], roots: &[PathBuf]) -> Vec<Fix> {
                         if same_folder { "" } else { ", same album in another folder" }
                     ),
                     detail: format!(
-                        "Set aside:  {}\nKeep:  {}{}",
+                        "To the Recycle Bin:  {}\nKeep:  {}{}",
                         path.display(),
                         keep.path.as_ref().unwrap().display(),
                         if same_folder {
@@ -1088,7 +1088,7 @@ pub fn put_back_fixes(lib: &[LibTrack], files: &[PathBuf], read: &mut dyn FnMut(
                 plural(home.len()),
                 match clash {
                     Some(t) => format!("\nNot ticked: track {} here is \"{}\", so check which belongs.", t.track_no, t.title),
-                    None if various => "\nNot ticked: it's a compilation, and its copy may have been set aside on purpose. Tick it to make the compilation complete again.".into(),
+                    None if various => "\nNot ticked: it's a compilation, and its copy may have been moved to the Recycle Bin on purpose. Tick it to make the compilation complete again.".into(),
                     None => String::new(),
                 }
             ),
@@ -1237,7 +1237,7 @@ pub fn folder_walk(root: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(us
             }
             let mut detail = folders.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
             if !leftovers.is_empty() {
-                detail += if shown.is_empty() { "\n\nHidden files in it, moved into the set-aside folder (not deleted):\n" } else { "\n\nPictures and files in it, moved into the set-aside folder (not deleted):\n" };
+                detail += if shown.is_empty() { "\n\nHidden files in it, moved into the Recycle Bin (not deleted):\n" } else { "\n\nPictures and files in it, moved into the Recycle Bin (not deleted):\n" };
                 detail += &leftovers.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
             }
             // A few covers left behind: ticked. Other pictures may be kept there on purpose.
@@ -1812,7 +1812,7 @@ pub fn scan(lib: Vec<LibTrack>, roots: Vec<PathBuf>, opts: Options, cancel: Arc<
         let mut fixes = tag_fixes(&lib, &roots, &mut choose);
 
         // Songs set aside that their album needs back.
-        send(CleanEv::Progress("Checking the set-aside folder".into(), 0.22));
+        send(CleanEv::Progress("Checking the Recycle Bin".into(), 0.22));
         let files = set_aside_files(&roots, &cancel);
         if !files.is_empty() && !cancel.load(Ordering::Relaxed) {
             // Tags from the saved library where it still has them, else read
@@ -1831,7 +1831,7 @@ pub fn scan(lib: Vec<LibTrack>, roots: Vec<PathBuf>, opts: Options, cancel: Arc<
                     return Some((*t).clone());
                 }
                 if n % 10 == 0 {
-                    send(CleanEv::Progress(format!("Checking the set-aside folder: {n} of {total}"), 0.22));
+                    send(CleanEv::Progress(format!("Checking the Recycle Bin: {n} of {total}"), 0.22));
                 }
                 library::load_file(p)
             };
@@ -3010,7 +3010,7 @@ fn apply_one(action: &Action, log: &mut Log, renamed: &mut HashMap<(PathBuf, Fie
         Action::PutBack { from, to } => {
             let from = log.now_at(from);
             if !from.exists() {
-                return Err("The set-aside copy isn't there any more (press Scan to refresh the list)".into());
+                return Err("The copy in the Recycle Bin isn't there any more (press Scan to refresh the list)".into());
             }
             // Never over another file.
             move_file(&from, &unique(to), log)
@@ -3158,7 +3158,7 @@ fn plan_moves(root: &Path, tracks: &[AlbumTrack], various: bool, renamed: &HashM
         .filter(|t| t.path.exists())
         .collect();
     if now.is_empty() {
-        return Err("The album's files aren't there any more (moved or set aside)".into());
+        return Err("The album's files aren't there any more (moved, or in the Recycle Bin)".into());
     }
     let (artist, various_now) = songs_artist(now.iter().map(|t| (t.artist.as_str(), t.title.as_str(), t.disc, t.track)));
     let various = various || various_now;
