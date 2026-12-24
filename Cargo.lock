@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "disc-harbor"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "cpal",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "disc-harbor-himd"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "des",
  "getrandom 0.2.17",
