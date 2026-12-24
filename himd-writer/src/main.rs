@@ -113,22 +113,39 @@ fn plain(r: Result<(), String>) -> Outcome {
 /// the writer again that way. None = carry on.
 #[cfg(target_os = "linux")]
 fn make_writable(root: &std::path::Path) -> Option<Outcome> {
-    let m = mounts::mount_of(root).filter(|m| m.ro)?;
+    use mounts::ReadOnly;
+    let m = mounts::mount_of(root)?;
+    let dev_ro = mounts::dev_read_only(&m.dev);
+    // The system's own answer covers anything the details above miss.
+    let why = m.read_only(dev_ro).or_else(|| mounts::statvfs_read_only(&m.point).then_some(ReadOnly::Filesystem))?;
+    let what = m.describe(dev_ro);
+    write::log(&format!("read-only disc: {what} ({})", why.explain()));
     if unsafe { libc::geteuid() } != 0 {
-        write::log(&format!("{} is mounted read-only; asking to run as root", m.point.display()));
+        write::log("  asking to run as root to make it writable");
         return Some(Outcome::NeedsAdmin);
     }
-    match mounts::remount_rw(&m.point) {
-        Ok(()) => {
-            write::log(&format!("{} was mounted read-only; made it writable", m.point.display()));
+    for note in mounts::kernel_notes(&m.source) {
+        write::log(&format!("  kernel: {note}"));
+    }
+    if why == ReadOnly::Device {
+        mounts::set_rw(&m.dev);
+    }
+    let r = mounts::remount_rw(&m.point);
+    let now = mounts::mount_of(root);
+    let still = now.as_ref().map_or(true, |n| n.read_only(mounts::dev_read_only(&n.dev)).is_some() || mounts::statvfs_read_only(&n.point));
+    match r {
+        Ok(()) if !still => {
+            write::log("  made it writable");
             None
         }
-        Err(e) => {
-            write::log(&format!("{} is mounted read-only and remounting failed: {e}", m.point.display()));
-            Some(Outcome::Failed(format!(
-                "The Hi-MD disc is mounted read-only and Linux wouldn't make it writable ({e}). \
-                 If the disc's record-protect tab is open, slide it closed, then plug the recorder in again."
-            )))
+        r => {
+            let e = r.err().unwrap_or_else(|| "it stayed read-only".into());
+            write::log(&format!("  couldn't make it writable: {e}"));
+            let tip = match why {
+                ReadOnly::Device => "Check that the disc's record-protect tab is closed, then unplug the recorder and plug it in again.",
+                _ => "Unplug the recorder and plug it in again; if it happens again, the details in Disc Harbor's Hi-MD log help find out why.",
+            };
+            Some(Outcome::Failed(format!("The Hi-MD disc is read-only: {} ({e}). {tip} [{what}]", why.explain())))
         }
     }
 }
@@ -183,11 +200,24 @@ fn main() {
     let job = std::fs::read(job_file).ok().and_then(|b| serde_json::from_slice::<Job>(&b).ok());
     #[cfg(target_os = "linux")]
     let safety = job.as_ref().and_then(|j| j.safety_dir.clone());
+    #[cfg(target_os = "linux")]
+    let root = job.as_ref().map(|j| j.root.clone());
     let outcome = match job {
         Some(job) => run(job),
         None => Outcome::Failed("The Hi-MD writer couldn't read its job.".into()),
     };
     let failed = matches!(outcome, Outcome::Failed(_));
+    // Turned read-only part-way (Linux does that when it finds a problem
+    // with the filesystem): note the disc's state for working out why.
+    #[cfg(target_os = "linux")]
+    if serde_json::to_string(&outcome).is_ok_and(|s| s.contains("os error 30")) {
+        if let Some(m) = root.as_deref().and_then(mounts::mount_of) {
+            write::log(&format!("read-only while writing: {}", m.describe(mounts::dev_read_only(&m.dev))));
+            for note in mounts::kernel_notes(&m.source) {
+                write::log(&format!("  kernel: {note}"));
+            }
+        }
+    }
     let _ = std::fs::write(result_file, serde_json::to_vec(&outcome).unwrap_or_default());
     // Started as root for the person (pkexec): hand back the log and backups.
     #[cfg(target_os = "linux")]

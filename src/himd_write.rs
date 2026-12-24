@@ -434,7 +434,8 @@ fn explain(e: String) -> String {
     if e.contains("os error 30") || e.to_lowercase().contains("read-only file system") {
         return format!(
             "{e}. This computer has the Hi-MD disc open read-only, so nothing was written. \
-             If the disc's record-protect tab is open, slide it closed, then plug the recorder in again."
+             If the disc's record-protect tab is open, slide it closed, then plug the recorder in again. \
+             Disc Harbor's Hi-MD log (himd-log.txt in its settings folder) says why the disc is read-only."
         );
     }
     e

@@ -13,6 +13,63 @@ pub struct Mount {
     pub dev: String,
     /// Mounted read-only.
     pub ro: bool,
+    /// The filesystem itself is read-only, even if the mount isn't: Linux
+    /// does this when it finds a problem with the filesystem ("errors=remount-ro").
+    pub fs_ro: bool,
+    /// The device (e.g. /dev/sdb1) and filesystem type (e.g. vfat).
+    pub source: String,
+    pub fstype: String,
+}
+
+/// Why a disc can't be written, for the log and the person.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReadOnly {
+    /// The recorder tells Linux the disc can't be written (write-protect).
+    Device,
+    /// Linux made the filesystem read-only, usually after finding a problem with it.
+    Filesystem,
+    /// Only the mount is read-only (as the desktop chose to mount it).
+    Mount,
+}
+
+impl ReadOnly {
+    pub fn explain(self) -> &'static str {
+        match self {
+            ReadOnly::Device => "the recorder tells Linux the disc is write-protected",
+            ReadOnly::Filesystem => "Linux switched the disc's filesystem to read-only, usually after finding something it didn't like on the disc",
+            ReadOnly::Mount => "the disc was mounted read-only",
+        }
+    }
+}
+
+impl Mount {
+    /// One line for the log: where, what, and which parts are read-only.
+    pub fn describe(&self, dev_ro: bool) -> String {
+        let rw = |ro: bool| if ro { "read-only" } else { "writable" };
+        format!(
+            "{} on {} ({}): mount {}, filesystem {}, device {}",
+            self.source,
+            self.point.display(),
+            self.fstype,
+            rw(self.ro),
+            rw(self.fs_ro),
+            rw(dev_ro)
+        )
+    }
+
+    /// The deepest reason the disc is read-only, if it is.
+    pub fn read_only(&self, dev_ro: bool) -> Option<ReadOnly> {
+        if dev_ro {
+            Some(ReadOnly::Device)
+        } else if self.fs_ro && !self.ro {
+            // Mounted writable, yet the filesystem went read-only by itself.
+            Some(ReadOnly::Filesystem)
+        } else if self.ro || self.fs_ro {
+            Some(ReadOnly::Mount)
+        } else {
+            None
+        }
+    }
 }
 
 /// Undo mountinfo's escapes ("\040" is a space).
@@ -41,7 +98,12 @@ pub fn parse(mountinfo: &str, root: &Path) -> Option<Mount> {
             let f: Vec<&str> = l.split(' ').collect();
             let point = PathBuf::from(unescape(f.get(4)?));
             let ro = f.get(5)?.split(',').any(|o| o == "ro");
-            Some(Mount { point, dev: f.get(2)?.to_string(), ro })
+            // After the optional fields: "-", type, source, filesystem options.
+            let dash = f.iter().position(|x| *x == "-")?;
+            let fstype = f.get(dash + 1).copied().unwrap_or_default().to_string();
+            let source = unescape(f.get(dash + 2).copied().unwrap_or_default());
+            let fs_ro = f.get(dash + 3).is_some_and(|o| o.split(',').any(|o| o == "ro"));
+            Some(Mount { point, dev: f.get(2)?.to_string(), ro, fs_ro, source, fstype })
         })
         .filter(|m| root.starts_with(&m.point))
         .max_by_key(|m| m.point.components().count())
@@ -60,6 +122,58 @@ pub fn whole_disk(dev: &str) -> Option<PathBuf> {
     let sys = std::fs::canonicalize(format!("/sys/dev/block/{dev}")).ok()?;
     let disk = if sys.join("partition").exists() { sys.parent()? } else { &sys };
     Some(Path::new("/dev").join(disk.file_name()?))
+}
+
+/// The kernel has the device (or its whole disk) marked read-only, as it
+/// does when the recorder reports the disc as write-protected.
+#[cfg(target_os = "linux")]
+pub fn dev_read_only(dev: &str) -> bool {
+    let ro = |p: PathBuf| std::fs::read_to_string(p.join("ro")).is_ok_and(|s| s.trim() == "1");
+    let Ok(sys) = std::fs::canonicalize(format!("/sys/dev/block/{dev}")) else { return false };
+    ro(sys.clone()) || (sys.join("partition").exists() && sys.parent().is_some_and(|d| ro(d.to_path_buf())))
+}
+
+/// What the system says about writing there (covers every kind of read-only).
+#[cfg(target_os = "linux")]
+pub fn statvfs_read_only(point: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(point.as_os_str().as_bytes()) else { return false };
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    unsafe { libc::statvfs(c.as_ptr(), &mut s) == 0 && s.f_flag & libc::ST_RDONLY != 0 }
+}
+
+/// Recent kernel messages about the disc (root only), for the log.
+#[cfg(target_os = "linux")]
+pub fn kernel_notes(source: &str) -> Vec<String> {
+    let name = Path::new(source).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let disk: String = name.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
+    let Ok(out) = std::process::Command::new("dmesg").output() else { return Vec::new() };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut v: Vec<String> = text
+        .lines()
+        .filter(|l| {
+            let l2 = l.to_ascii_lowercase();
+            (!disk.is_empty() && l.contains(&disk)) && (l2.contains("fat") || l2.contains("protect") || l2.contains("read-only") || l2.contains("error"))
+        })
+        .map(str::to_string)
+        .collect();
+    let keep = v.len().saturating_sub(12);
+    v.drain(..keep);
+    v
+}
+
+/// Clear the kernel's read-only mark on a device (root only).
+#[cfg(target_os = "linux")]
+pub fn set_rw(dev: &str) {
+    if let Ok(sys) = std::fs::canonicalize(format!("/sys/dev/block/{dev}")) {
+        let mut names = vec![sys.clone()];
+        if sys.join("partition").exists() {
+            names.extend(sys.parent().map(Path::to_path_buf));
+        }
+        for n in names.iter().rev().filter_map(|p| p.file_name()) {
+            let _ = std::process::Command::new("blockdev").arg("--setrw").arg(Path::new("/dev").join(n)).status();
+        }
+    }
 }
 
 /// Ask Linux to let the disc be written to (only root may).
@@ -114,12 +228,29 @@ mod tests {
 22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw
 40 22 0:35 / /media rw,relatime shared:5 - tmpfs tmpfs rw
 48 40 8:17 / /media/rob/HI-MD\\040DISC ro,nosuid,nodev,relatime shared:9 - vfat /dev/sdb1 ro,uid=1000
+49 40 8:33 / /media/rob/OTHER rw,nosuid,nodev,relatime shared:10 master:3 - vfat /dev/sdc1 ro,uid=1000,errors=remount-ro
 ";
 
     #[test]
     fn finds_the_mount_of_a_disc() {
         let m = parse(INFO, Path::new("/media/rob/HI-MD DISC")).unwrap();
-        assert_eq!(m, Mount { point: "/media/rob/HI-MD DISC".into(), dev: "8:17".into(), ro: true });
+        assert_eq!(
+            m,
+            Mount {
+                point: "/media/rob/HI-MD DISC".into(),
+                dev: "8:17".into(),
+                ro: true,
+                fs_ro: true,
+                source: "/dev/sdb1".into(),
+                fstype: "vfat".into()
+            }
+        );
+        assert_eq!(m.read_only(false), Some(ReadOnly::Mount));
+        assert_eq!(m.read_only(true), Some(ReadOnly::Device));
+        // Mounted writable, but Linux made the filesystem read-only after an error.
+        let other = parse(INFO, Path::new("/media/rob/OTHER")).unwrap();
+        assert_eq!((other.ro, other.fs_ro, other.read_only(false)), (false, true, Some(ReadOnly::Filesystem)));
+        assert_eq!(other.describe(false), "/dev/sdc1 on /media/rob/OTHER (vfat): mount writable, filesystem read-only, device writable");
         // A folder inside it belongs to it too; anything else to the root.
         assert_eq!(parse(INFO, Path::new("/media/rob/HI-MD DISC/HMDHIFI")).unwrap().dev, "8:17");
         let home = parse(INFO, Path::new("/home/rob")).unwrap();
