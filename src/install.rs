@@ -131,15 +131,28 @@ fn copy_over(from: &Path, to: &Path, stem: &str) -> Result<(), String> {
     std::fs::rename(&part, to).map_err(|e| format!("Couldn't copy the program: {e}"))
 }
 
-/// Tidy what an update left: older copies moved aside while open.
+/// Tidy what an update left: older copies moved aside while open, in the
+/// installed folder and in this copy's own folder.
 pub fn tidy_old_copies() {
-    let Some(dir) = install_dir() else { return };
-    let Ok(rd) = std::fs::read_dir(&dir) else { return };
-    for e in rd.flatten() {
-        let n = e.file_name().to_string_lossy().to_string();
-        if (n.starts_with(&format!("{NAME}.old-")) || n.starts_with("disc-harbor-himd.old-")) && n.ends_with(".exe") {
-            let _ = std::fs::remove_file(e.path());
+    let mut dirs: Vec<PathBuf> = install_dir().into_iter().collect();
+    dirs.extend(this_exe().and_then(|p| p.parent().map(Path::to_path_buf)));
+    for dir in dirs {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            let ours = [NAME, "disc-harbor", "disc-harbor-himd"].iter().any(|s| n.starts_with(&format!("{s}.old-")));
+            if ours && n.ends_with(".exe") {
+                let _ = std::fs::remove_file(e.path());
+            }
         }
+    }
+}
+
+/// Windows' list of apps: show this (updated) copy's version.
+pub fn refresh_registration() {
+    #[cfg(target_os = "windows")]
+    if let (Some(exe), Some(dir)) = (installed_exe(), install_dir()) {
+        let _ = register(&exe, &dir);
     }
 }
 

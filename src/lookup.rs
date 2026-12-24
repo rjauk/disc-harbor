@@ -56,6 +56,18 @@ pub fn agent() -> Result<ureq::Agent, String> {
     Ok(b.build())
 }
 
+/// The same, for big downloads (an update): no limit on the whole download,
+/// only on each wait for more of it.
+pub fn download_agent() -> Result<ureq::Agent, String> {
+    let b = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(15)).timeout_read(Duration::from_secs(60)).user_agent(USER_AGENT);
+    #[cfg(target_os = "windows")]
+    let b = {
+        let tls = native_tls::TlsConnector::new().map_err(|e| format!("Couldn't set up a secure connection ({e})"))?;
+        b.tls_connector(std::sync::Arc::new(tls))
+    };
+    Ok(b.build())
+}
+
 fn credit(v: &Value) -> String {
     v.as_array()
         .map(|a| a.iter().map(|c| format!("{}{}", c["name"].as_str().unwrap_or(""), c["joinphrase"].as_str().unwrap_or(""))).collect::<String>())

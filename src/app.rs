@@ -453,6 +453,7 @@ impl App {
             app.update.open = open;
         }
         app.update_check_on_start();
+        app.note_updated();
         if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_SETTINGS").is_some() {
             app.show_settings = true;
         }
@@ -4582,6 +4583,7 @@ impl App {
             self.show_settings = open;
         }
         self.install_window(ctx);
+        self.poll_self_update(ctx);
         self.update_window(ctx);
 
         if self.show_help {

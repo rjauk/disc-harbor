@@ -37,6 +37,11 @@ pub(super) struct CleanWin {
 }
 
 impl CleanWin {
+    /// Changing files (applying fixes, or undoing them).
+    pub(super) fn working(&self) -> bool {
+        matches!(self.job, Some((Job::Apply | Job::Undo, _))) || self.undoing.is_some()
+    }
+
     pub fn new() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         CleanWin {

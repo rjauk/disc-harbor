@@ -21,6 +21,7 @@ mod library;
 mod lookup;
 mod player;
 mod rip;
+mod selfupdate;
 mod split;
 mod record;
 mod appsound;
@@ -46,8 +47,38 @@ fn main() -> eframe::Result {
     if args.iter().any(|a| a == "--uninstall") {
         std::process::exit(install::uninstall_main());
     }
-    if install::running_installed() {
+    // What "Update now" does, without the window (for testing and support):
+    // put version <v> in place of this copy, then exit.
+    if let Some(v) = args.iter().position(|a| a == "--update-to").and_then(|i| args.get(i + 1)) {
+        let report = |s: selfupdate::Step| match s {
+            selfupdate::Step::Downloading(got, total) if got == total => println!("downloaded {got} bytes"),
+            selfupdate::Step::Downloading(..) => {}
+            selfupdate::Step::Checking => println!("checking"),
+            selfupdate::Step::Unpacking => println!("unpacking"),
+            selfupdate::Step::Installing => println!("installing"),
+        };
+        std::process::exit(match selfupdate::update_to(v, &report) {
+            Ok(exe) => {
+                println!("updated: {}", exe.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
+    // After an update: the copy moved aside can go once it has closed, and
+    // Windows' list of apps shows the new version.
+    let updated = args.iter().any(|a| a == "--updated-from");
+    if updated {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+    if install::running_installed() || updated {
         install::tidy_old_copies();
+    }
+    if updated && install::running_installed() {
+        install::refresh_registration();
     }
     // For packaging: write the app's icon as PNG pictures into a folder
     // (a macOS ".iconset" set, and disc-harbor.png for Linux), then exit.
