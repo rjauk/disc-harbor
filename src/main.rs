@@ -32,6 +32,7 @@ use eframe::egui;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    log_crashes();
 
     // Elevated helper: attach Windows' built-in WinUSB driver to a recorder, then exit.
     #[cfg(target_os = "windows")]
@@ -113,4 +114,28 @@ fn export_icon_pngs(dir: &std::path::Path) -> Result<(), String> {
         save(set.join(format!("icon_{base}x{base}@2x.png")), base * 2)?;
     }
     save(dir.join("disc-harbor.png"), 256)
+}
+
+/// If the program ever crashes, write what went wrong (and where) to
+/// crash.log in the settings folder, so it can be sent with a bug report.
+/// The normal message still goes to the terminal too.
+fn log_crashes() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(path) = dirs::config_dir().map(|d| d.join("DiscHarbor").join("crash.log")) {
+            let trace = std::backtrace::Backtrace::force_capture();
+            let text = format!(
+                "Disc Harbor {} on {} crashed at {}\n{info}\n\n{trace}\n\n",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            );
+            let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                let _ = f.write_all(text.as_bytes());
+            }
+        }
+        default(info);
+    }));
 }
