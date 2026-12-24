@@ -139,3 +139,15 @@ fn log_crashes() {
         default(info);
     }));
 }
+
+#[cfg(test)]
+mod tests {
+    /// Opens the real folder picker, the way "Add folder" does. Run it by
+    /// hand (it waits for a choice): on Linux this crashed straight away when
+    /// the picker was built for a Tokio runtime the app doesn't start.
+    #[test]
+    #[ignore]
+    fn folder_picker_opens() {
+        let _ = rfd::FileDialog::new().set_title("Choose a music folder").pick_folder();
+    }
+}

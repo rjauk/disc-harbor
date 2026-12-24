@@ -177,8 +177,11 @@ fn guess_from_folders(path: &Path) -> (String, String) {
     };
     let album_dir = path.parent();
     let artist_dir = album_dir.and_then(|d| d.parent());
-    // A folder straight under a drive root (e.g. M:\Album) has no artist folder.
-    let artist = if artist_dir.and_then(|d| d.parent()).is_some() { name(artist_dir) } else { None };
+    // A folder straight under a drive root (e.g. M:\Album, /Album) or at the
+    // start of a relative path has no artist folder. (On Linux and macOS
+    // "M:" is an ordinary folder name whose parent is the empty path.)
+    let under_root = artist_dir.and_then(|d| d.parent()).is_none_or(|p| p.as_os_str().is_empty());
+    let artist = if under_root { None } else { name(artist_dir) };
     (name(album_dir).unwrap_or_default(), artist.unwrap_or_default())
 }
 
