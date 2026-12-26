@@ -17,6 +17,7 @@ pub mod font;
 pub mod label;
 pub mod layout;
 pub mod pdf;
+pub mod shape;
 pub mod sheet;
 
 use std::path::PathBuf;

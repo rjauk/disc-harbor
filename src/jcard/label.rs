@@ -1,11 +1,15 @@
 //! Stick-on labels for the disc itself: the cover cut into three pieces.
-//! The main label goes on the front of the disc, and two small ones go on
-//! the metal shutter and on the recess beside it, so the picture carries on
-//! across all three when they're stuck on.
+//! The main label goes on the front of the disc, with a cut-out on its
+//! right where two small labels go: one on the metal shutter and one on the
+//! recess beside it. The cut-out is a little bigger than they are (the
+//! shutter moves), and together the three make up the whole design, the
+//! picture and names carrying on across them.
 //!
 //! The usual sizes: the main label 70 × 65 mm with rounded corners that
 //! follow the disc's; the shutter label 26 × 18 mm and the recess label
-//! 25 × 17 mm, rounded on their left side. Every size can be changed.
+//! 25 × 17 mm, rounded on their left side; 1 mm of room around them. Every
+//! size can be changed. They're printed as they go on the disc, so the
+//! sheet shows the finished label.
 //!
 //! The album, artist, picture, colours and typeface come from the J-card
 //! ([`Card`]), so the two always match; only the label's own settings are
@@ -17,10 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use super::font::{fit, Fonts};
 use super::layout::{centred, crop_uv, names, wrap_to_fit, Fill, Prim};
+use super::shape::{self, Pt};
 use super::Card;
-
-/// Room between the pieces when printed.
-pub const GAP: f32 = 3.0;
 
 /// Room kept clear inside a label's edge for text.
 const MARGIN: f32 = 3.0;
@@ -69,11 +71,10 @@ impl Default for Piece {
 /// What the shutter and recess labels show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SmallArt {
-    /// The part of the picture they cover, so it carries on unbroken.
+    /// Their part of the main design, so it carries on unbroken.
     #[default]
+    #[serde(alias = "Whole")]
     Continue,
-    /// The whole picture, small.
-    Whole,
     /// The background colour (with the album and artist if wanted).
     Plain,
 }
@@ -85,12 +86,16 @@ pub struct DiscLabel {
     pub main: Piece,
     pub shutter: Piece,
     pub recess: Piece,
-    /// The picture on the main label.
+    /// Room (mm) between the small labels and the edge of the main label's
+    /// cut-out.
+    pub gap: f32,
+    /// The picture on the label.
     pub show_cover: bool,
-    /// The album and artist in a band across the main label (they're always
+    /// The album and artist in a band across the label (they're always
     /// shown when there's no picture).
     pub main_text: bool,
-    /// The band is at the top (else at the bottom).
+    /// The band is at the top (else at the bottom, running on into the
+    /// recess label).
     pub text_top: bool,
     pub small: SmallArt,
     /// The album on the shutter and the artist on the recess, when they're
@@ -104,6 +109,7 @@ impl Default for DiscLabel {
             main: Piece::default(),
             shutter: Piece { on: true, w: 26.0, h: 18.0, r: 2.0, top: 21.0, right: 0.0 },
             recess: Piece { on: true, w: 25.0, h: 17.0, r: 2.0, top: 40.5, right: 0.0 },
+            gap: 1.0,
             show_cover: true,
             main_text: false,
             text_top: true,
@@ -130,32 +136,13 @@ impl DiscLabel {
         }
     }
 
-    /// Where each piece is printed (its top-left, mm): the main label, with
-    /// the two small ones side by side under it.
-    pub fn printed(&self) -> Vec<(PieceKind, f32, f32)> {
-        let mut out = Vec::new();
-        let mut y = 0.0;
-        if self.main.on {
-            out.push((PieceKind::Main, 0.0, 0.0));
-            y = self.main.h + GAP;
-        }
-        let mut x = 0.0;
-        for k in [PieceKind::Shutter, PieceKind::Recess] {
-            let p = self.piece(k);
-            if p.on {
-                out.push((k, x, y));
-                x += p.w + GAP;
-            }
-        }
-        out
+    fn smalls(&self) -> impl Iterator<Item = PieceKind> + '_ {
+        [PieceKind::Shutter, PieceKind::Recess].into_iter().filter(|k| self.piece(*k).on)
     }
 
-    /// Where each piece sits once stuck on, relative to the main label.
-    pub fn on_disc(&self) -> Vec<(PieceKind, f32, f32)> {
-        PieceKind::ALL.into_iter().filter(|k| self.piece(*k).on).map(|k| (k, self.spot(k).0, self.spot(k).1)).collect()
-    }
-
-    fn spot(&self, k: PieceKind) -> (f32, f32) {
+    /// Where a piece's top-left corner sits on the disc, from the main
+    /// label's top-left.
+    pub fn spot(&self, k: PieceKind) -> (f32, f32) {
         let p = self.piece(k);
         match k {
             PieceKind::Main => (0.0, 0.0),
@@ -163,32 +150,69 @@ impl DiscLabel {
         }
     }
 
-    /// The width and height of everything printed for one disc.
-    pub fn size(&self) -> (f32, f32) {
-        self.extent(&self.printed())
+    /// Where each piece sits once stuck on, relative to the main label.
+    pub fn on_disc(&self) -> Vec<(PieceKind, f32, f32)> {
+        PieceKind::ALL.into_iter().filter(|k| self.piece(*k).on).map(|k| (k, self.spot(k).0, self.spot(k).1)).collect()
     }
 
-    pub fn extent(&self, spots: &[(PieceKind, f32, f32)]) -> (f32, f32) {
-        spots.iter().fold((0.0f32, 0.0f32), |(w, h), (k, x, y)| {
+    /// Where each piece is printed: as they go on the disc, so the sheet
+    /// shows the finished label (moved so it starts at 0, 0).
+    pub fn printed(&self) -> Vec<(PieceKind, f32, f32)> {
+        let spots = self.on_disc();
+        let x0 = spots.iter().map(|s| s.1).fold(f32::MAX, f32::min);
+        let y0 = spots.iter().map(|s| s.2).fold(f32::MAX, f32::min);
+        spots.into_iter().map(|(k, x, y)| (k, x - x0, y - y0)).collect()
+    }
+
+    /// The width and height of everything printed for one disc.
+    pub fn size(&self) -> (f32, f32) {
+        self.printed().iter().fold((0.0f32, 0.0f32), |(w, h), (k, x, y)| {
             let p = self.piece(*k);
             (w.max(x + p.w), h.max(y + p.h))
         })
     }
 
-    /// A piece's corner radii: top-left, top-right, bottom-right, bottom-left.
-    pub fn radii(&self, k: PieceKind) -> [f32; 4] {
+    /// The main label's cut-out, if the small labels are on: how far in from
+    /// the left it starts, and its top and bottom.
+    pub fn notch(&self) -> Option<(f32, f32, f32)> {
+        let spots: Vec<(PieceKind, f32, f32)> = self.smalls().map(|k| (k, self.spot(k).0, self.spot(k).1)).collect();
+        if spots.is_empty() {
+            return None;
+        }
+        let left = spots.iter().map(|s| s.1).fold(f32::MAX, f32::min) - self.gap;
+        let top = spots.iter().map(|s| s.2).fold(f32::MAX, f32::min) - self.gap;
+        let bottom = spots.iter().map(|(k, _, y)| y + self.piece(*k).h).fold(f32::MIN, f32::max) + self.gap;
+        Some((left, top, bottom))
+    }
+
+    /// A piece's outline, from its own top-left corner.
+    pub fn outline(&self, k: PieceKind) -> Vec<Pt> {
         let p = self.piece(k);
-        let r = p.r.clamp(0.0, p.w.min(p.h) / 2.0);
-        match k {
-            PieceKind::Main => [r; 4],
-            _ => [r, 0.0, 0.0, r],
+        match (k, self.notch()) {
+            (PieceKind::Main, Some((left, top, bottom))) => {
+                // The cut-out's corners follow the small labels', with the room added.
+                let nr = self.smalls().map(|k| self.piece(k).r).fold(0.0, f32::max) + self.gap;
+                shape::notched(p.w, p.h, p.r, left, top, bottom, nr)
+            }
+            (PieceKind::Main, None) => shape::rounded(0.0, 0.0, p.w, p.h, [p.r; 4]),
+            _ => shape::rounded(0.0, 0.0, p.w, p.h, [p.r, 0.0, 0.0, p.r]),
+        }
+    }
+
+    /// Rectangles that together make up a piece (for drawing on screen).
+    fn rects(&self, k: PieceKind) -> Vec<[f32; 4]> {
+        let p = self.piece(k);
+        match (k, self.notch()) {
+            (PieceKind::Main, Some((left, top, bottom))) if left > 0.0 && left < p.w => {
+                vec![[0.0, 0.0, left, p.h], [left, 0.0, p.w, top.max(0.0)], [left, bottom.min(p.h), p.w, p.h]]
+            }
+            _ => vec![[0.0, 0.0, p.w, p.h]],
         }
     }
 
     /// The line to cut along around a piece at (x, y).
-    pub fn outline(&self, k: PieceKind, x: f32, y: f32, colour: [u8; 3]) -> Prim {
-        let p = self.piece(k);
-        Prim::Rounded { x, y, w: p.w, h: p.h, r: self.radii(k), fill: Fill::Outline(0.12, colour) }
+    pub fn cut_line(&self, k: PieceKind, x: f32, y: f32, colour: [u8; 3]) -> Prim {
+        Prim::Shape { pts: shape::moved(&self.outline(k), x, y), fill: Fill::Outline(0.12, colour) }
     }
 }
 
@@ -197,80 +221,120 @@ pub fn pieces(card: &Card, l: &DiscLabel, fonts: &Fonts, cover: Option<(&Path, u
     spots.iter().flat_map(|(k, x, y)| piece(card, l, fonts, cover, *k).into_iter().map(|p| p.moved(*x, *y)).collect::<Vec<_>>()).collect()
 }
 
-/// One piece's shapes, from its own top-left corner.
+/// One piece's shapes, from its own top-left corner: its part of the whole
+/// design, cut to its outline.
 pub fn piece(card: &Card, l: &DiscLabel, fonts: &Fonts, cover: Option<(&Path, u32, u32)>, k: PieceKind) -> Vec<Prim> {
-    let p = *l.piece(k);
-    let r = l.radii(k);
-    let (w, h) = (p.w, p.h);
-    let mut out = vec![Prim::Rounded { x: 0.0, y: 0.0, w, h, r, fill: Fill::Colour(card.background) }];
     let picture = cover.filter(|_| l.show_cover);
-    match k {
-        PieceKind::Main => match picture {
-            Some((path, iw, ih)) => {
-                out.push(Prim::Rounded { x: 0.0, y: 0.0, w, h, r, fill: Fill::Picture(path.to_path_buf(), crop_uv(iw, ih, w, h)) });
-                if l.main_text && !(card.title.trim().is_empty() && card.artist.trim().is_empty()) {
-                    // A band of the background colour, so the names can be read.
-                    let band = 12.0f32.min(h);
-                    let (y, br) = if l.text_top { (0.0, [r[0], r[1], 0.0, 0.0]) } else { (h - band, [0.0, 0.0, r[2], r[3]]) };
-                    out.push(Prim::Rounded { x: 0.0, y, w, h: band, r: br, fill: Fill::Colour(card.background) });
-                    names(fonts, card, w / 2.0, y + 1.6, w - 2.0 * MARGIN, &mut out);
+    let outline = l.outline(k);
+    let rects = l.rects(k);
+    let carry = k == PieceKind::Main || (l.small == SmallArt::Continue && picture.is_some());
+    if carry {
+        let (x, y) = l.spot(k);
+        let rects: Vec<[f32; 4]> = rects.iter().map(|r| [r[0] + x, r[1] + y, r[2] + x, r[3] + y]).collect();
+        cut(&design(card, l, fonts, picture), &shape::moved(&outline, x, y), rects).into_iter().map(|p| p.moved(-x, -y)).collect()
+    } else {
+        cut(&plain(card, l, fonts, k), &outline, rects)
+    }
+}
+
+/// Shapes cut to an outline: boxes and pictures become shapes, and text is
+/// kept inside it.
+fn cut(src: &[Prim], outline: &[Pt], rects: Vec<[f32; 4]>) -> Vec<Prim> {
+    let mut out = Vec::new();
+    let mut inside = Vec::new();
+    for p in src {
+        match p {
+            Prim::Rect { x, y, w, h, colour } => {
+                let pts = shape::clip(outline, [*x, *y, x + w, y + h]);
+                if !pts.is_empty() {
+                    out.push(Prim::Shape { pts, fill: Fill::Colour(*colour) });
                 }
             }
-            None => big_names(card, l, fonts, w, h, &mut out),
-        },
-        PieceKind::Shutter | PieceKind::Recess => {
-            let art = picture.filter(|_| l.small != SmallArt::Plain);
-            match art {
-                Some((path, iw, ih)) => {
-                    let uv = if l.small == SmallArt::Continue { carried_on(l, k, iw, ih) } else { crop_uv(iw, ih, w, h) };
-                    out.push(Prim::Rounded { x: 0.0, y: 0.0, w, h, r, fill: Fill::Picture(path.to_path_buf(), uv) });
+            Prim::Image { x, y, w, h, path, uv } => {
+                let pts = shape::clip(outline, [*x, *y, x + w, y + h]);
+                if !pts.is_empty() {
+                    out.push(Prim::Shape { pts, fill: Fill::Picture { path: path.clone(), uv: *uv, at: [*x, *y, *w, *h] } });
                 }
-                None if l.small_text => {
-                    let (title, artist) = (card.title.trim(), card.artist.trim());
-                    let text = match k {
-                        PieceKind::Shutter if !title.is_empty() => title,
-                        _ if !artist.is_empty() => artist,
-                        _ => title,
-                    };
-                    if !text.is_empty() {
-                        let left = p.r.max(1.5);
-                        let inner = (w - left - 1.5).max(4.0);
-                        let bold = k == PieceKind::Shutter;
-                        let f = if bold { &fonts.bold } else { &fonts.regular };
-                        let (size, lines) = wrap_to_fit(f, text, inner, 2, 4.0, 1.6);
-                        let line_h = size * 1.2;
-                        let block = (lines.len() as f32 - 1.0) * line_h + f.cap(size);
-                        let mut y = (h - block) / 2.0 + f.cap(size);
-                        let colour = if bold { card.text } else { card.accent };
-                        for line in &lines {
-                            out.push(centred(f, line, size, left + inner / 2.0, y, bold, colour));
-                            y += line_h;
-                        }
-                    }
-                }
-                None => {}
             }
+            // Text that comes nowhere near the piece is left off. (A rough
+            // reach is enough: what's kept is cut to the outline anyway.)
+            Prim::Text { x, y, size, text, angle, .. } if *angle == 0.0 => {
+                let reach = [*x, y - size, x + size * 0.75 * text.chars().count() as f32, y + size * 0.3];
+                if rects.iter().any(|r| reach[0] < r[2] && reach[2] > r[0] && reach[1] < r[3] && reach[3] > r[1]) {
+                    inside.push(p.clone());
+                }
+            }
+            other => inside.push(other.clone()),
         }
+    }
+    if !inside.is_empty() {
+        out.push(Prim::Clip { area: outline.to_vec(), rects, prims: inside });
     }
     out
 }
 
-/// The part of the main label's picture a small label covers once stuck on.
-fn carried_on(l: &DiscLabel, k: PieceKind, iw: u32, ih: u32) -> [f32; 4] {
-    let m = l.main;
-    let p = l.piece(k);
-    let [u0, v0, u1, v1] = crop_uv(iw, ih, m.w, m.h);
-    let (x, y) = l.spot(k);
-    let u = |mm: f32| (u0 + (mm / m.w) * (u1 - u0)).clamp(0.0, 1.0);
-    let v = |mm: f32| (v0 + (mm / m.h) * (v1 - v0)).clamp(0.0, 1.0);
-    [u(x), v(y), u(x + p.w), v(y + p.h)]
+/// The whole design across the main label (before it's cut into pieces):
+/// the background, the picture and the names.
+fn design(card: &Card, l: &DiscLabel, fonts: &Fonts, picture: Option<(&Path, u32, u32)>) -> Vec<Prim> {
+    let (w, h) = (l.main.w, l.main.h);
+    let mut out = vec![Prim::Rect { x: 0.0, y: 0.0, w, h, colour: card.background }];
+    match picture {
+        Some((path, iw, ih)) => {
+            out.push(Prim::Image { x: 0.0, y: 0.0, w, h, path: path.to_path_buf(), uv: crop_uv(iw, ih, w, h) });
+            if l.main_text && !(card.title.trim().is_empty() && card.artist.trim().is_empty()) {
+                // A band of the background colour, so the names can be read.
+                let band = 12.0f32.min(h);
+                let y = if l.text_top { 0.0 } else { h - band };
+                out.push(Prim::Rect { x: 0.0, y, w, h: band, colour: card.background });
+                names(fonts, card, w / 2.0, y + 1.6, w - 2.0 * MARGIN, &mut out);
+            }
+        }
+        None => big_names(card, l, fonts, &mut out),
+    }
+    out
 }
 
-/// No picture: the album large, the artist under it, clear of the small
-/// labels on the right.
-fn big_names(card: &Card, l: &DiscLabel, fonts: &Fonts, w: f32, h: f32, out: &mut Vec<Prim>) {
-    let avoid = [PieceKind::Shutter, PieceKind::Recess].iter().filter(|k| l.piece(**k).on).map(|k| l.piece(*k).w + l.piece(*k).right).fold(0.0f32, f32::max);
-    let room = if w - avoid > 30.0 { w - avoid } else { w };
+/// A plain shutter or recess label: the background, with the album (on the
+/// shutter) or the artist (on the recess).
+fn plain(card: &Card, l: &DiscLabel, fonts: &Fonts, k: PieceKind) -> Vec<Prim> {
+    let p = l.piece(k);
+    let (w, h) = (p.w, p.h);
+    let mut out = vec![Prim::Rect { x: 0.0, y: 0.0, w, h, colour: card.background }];
+    if !l.small_text {
+        return out;
+    }
+    let (title, artist) = (card.title.trim(), card.artist.trim());
+    let text = match k {
+        PieceKind::Shutter if !title.is_empty() => title,
+        _ if !artist.is_empty() => artist,
+        _ => title,
+    };
+    if text.is_empty() {
+        return out;
+    }
+    let left = p.r.max(1.5);
+    let inner = (w - left - 1.5).max(4.0);
+    let bold = k == PieceKind::Shutter;
+    let f = if bold { &fonts.bold } else { &fonts.regular };
+    let (size, lines) = wrap_to_fit(f, text, inner, 2, 4.0, 1.6);
+    let line_h = size * 1.2;
+    let block = (lines.len() as f32 - 1.0) * line_h + f.cap(size);
+    let mut y = (h - block) / 2.0 + f.cap(size);
+    let colour = if bold { card.text } else { card.accent };
+    for line in &lines {
+        out.push(centred(f, line, size, left + inner / 2.0, y, bold, colour));
+        y += line_h;
+    }
+    out
+}
+
+/// No picture: the album large, the artist under it, clear of the cut-out.
+fn big_names(card: &Card, l: &DiscLabel, fonts: &Fonts, out: &mut Vec<Prim>) {
+    let (w, h) = (l.main.w, l.main.h);
+    let room = match l.notch() {
+        Some((left, _, _)) if left > 30.0 => left,
+        _ => w,
+    };
     let inner = room - 2.0 * MARGIN;
     let cx = room / 2.0;
     let (title, artist) = (card.title.trim(), card.artist.trim());
@@ -298,16 +362,26 @@ mod tests {
     use super::super::font;
     use super::*;
 
+    fn texts(p: &[Prim]) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in p {
+            match p {
+                Prim::Text { text, .. } => out.push(text.clone()),
+                Prim::Clip { prims, .. } => out.extend(texts(prims)),
+                _ => {}
+            }
+        }
+        out
+    }
+
     #[test]
     fn the_usual_sizes() {
         let l = DiscLabel::default();
         assert_eq!((l.main.w, l.main.h), (70.0, 65.0));
         assert_eq!((l.shutter.w, l.shutter.h), (26.0, 18.0));
         assert_eq!((l.recess.w, l.recess.h), (25.0, 17.0));
-        assert_eq!(l.radii(PieceKind::Shutter), [2.0, 0.0, 0.0, 2.0]);
-        // Printed: the main label with the small ones under it.
-        assert_eq!(l.size(), (70.0, 65.0 + GAP + 18.0));
-        // Stuck on: the small ones inside the main label, at its right edge.
+        // Printed together as they go on the disc: the main label's size.
+        assert_eq!(l.size(), (70.0, 65.0));
         for (k, x, y) in l.on_disc() {
             let p = l.piece(k);
             assert!(x >= 0.0 && y >= 0.0 && x + p.w <= 70.01 && y + p.h <= 65.01, "{k:?}");
@@ -315,26 +389,36 @@ mod tests {
     }
 
     #[test]
-    fn the_small_labels_carry_the_picture_on() {
+    fn the_main_label_has_room_cut_out_for_the_small_ones() {
         let l = DiscLabel::default();
-        // A square picture on a 70 × 65 label: cut top and bottom.
-        let [u0, v0, u1, v1] = carried_on(&l, PieceKind::Shutter, 1000, 1000);
-        assert!((u1 - 1.0).abs() < 0.001, "flush with the right edge");
-        assert!((u1 - u0 - 26.0 / 70.0).abs() < 0.001);
-        let main = crop_uv(1000, 1000, 70.0, 65.0);
-        let per_mm = (main[3] - main[1]) / 65.0;
-        assert!((v0 - (main[1] + 21.0 * per_mm)).abs() < 0.001);
-        assert!((v1 - v0 - 18.0 * per_mm).abs() < 0.001);
+        let (left, top, bottom) = l.notch().unwrap();
+        assert_eq!((left, top, bottom), (70.0 - 26.0 - 1.0, 20.0, 40.5 + 17.0 + 1.0));
+        let main = shape::area(&l.outline(PieceKind::Main)).abs();
+        let whole = shape::area(&shape::rounded(0.0, 0.0, 70.0, 65.0, [3.0; 4])).abs();
+        let small = |k| shape::area(&l.outline(k)).abs();
+        // Taken away: more than the small labels cover (the room around them).
+        assert!(whole - main > small(PieceKind::Shutter) + small(PieceKind::Recess) + 20.0, "{}", whole - main);
+        // No main label, no cut-out to make room in... but the small ones still sit apart.
+        let mut alone = l.clone();
+        alone.main.on = false;
+        let spots = alone.printed();
+        assert_eq!(spots[0], (PieceKind::Shutter, 0.0, 0.0));
+        assert_eq!(spots[1], (PieceKind::Recess, 1.0, 19.5));
     }
 
     #[test]
-    fn switched_off_pieces_are_left_out() {
-        let mut l = DiscLabel::default();
-        l.main.on = false;
-        let spots = l.printed();
-        assert_eq!(spots.len(), 2);
-        assert_eq!(spots[0], (PieceKind::Shutter, 0.0, 0.0));
-        assert_eq!(l.size(), (26.0 + GAP + 25.0, 18.0));
+    fn names_at_the_bottom_run_on_into_the_recess_label() {
+        let card = Card { title: "The Best of the Night Ferries".into(), artist: "The Night Ferries".into(), cover: Some("x.png".into()), ..Default::default() };
+        let l = DiscLabel { main_text: true, text_top: false, ..Default::default() };
+        let fonts = font::load("");
+        let cover = Some((Path::new("x.png"), 500, 500));
+        let recess = piece(&card, &l, &fonts, cover, PieceKind::Recess);
+        // The band and the end of the names are on the recess label too.
+        assert!(recess.iter().any(|p| matches!(p, Prim::Shape { fill: Fill::Colour(c), .. } if *c == card.background)));
+        assert!(texts(&recess).iter().any(|t| t.contains("Night Ferries")), "{:?}", texts(&recess));
+        // With the band at the top, the recess shows just the picture.
+        let top = DiscLabel { main_text: true, ..Default::default() };
+        assert!(texts(&piece(&card, &top, &fonts, cover, PieceKind::Recess)).is_empty());
     }
 
     #[test]
@@ -343,15 +427,9 @@ mod tests {
         let l = DiscLabel::default();
         let fonts = font::load("");
         let prims = pieces(&card, &l, &fonts, None, &l.printed());
-        let texts: Vec<&str> = prims.iter().filter_map(|p| if let Prim::Text { text, .. } = p { Some(text.as_str()) } else { None }).collect();
+        let texts = texts(&prims);
         // Large on the main label (over two lines), and on the small ones.
-        assert!(texts.starts_with(&["Harbour", "Lights", "The Night Ferries"]), "{texts:?}");
+        assert!(texts.starts_with(&["Harbour".to_string(), "Lights".to_string(), "The Night Ferries".to_string()]), "{texts:?}");
         assert!(texts.len() > 3, "the shutter and recess say something too: {texts:?}");
-        // Text stays inside its piece.
-        for p in &prims {
-            if let Prim::Text { x, y, .. } = p {
-                assert!(*x >= 0.0 && *x <= 70.0 && *y >= 0.0 && *y <= l.size().1, "{p:?}");
-            }
-        }
     }
 }

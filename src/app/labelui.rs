@@ -2,10 +2,12 @@
 //! picture and names, the pieces' sizes, and the preview (the label stuck
 //! on a disc, and the pieces as they print).
 
-use super::jcardui::{draw, picture};
+use super::jcarddraw::draw;
+use super::jcardui::picture;
 use super::*;
 use crate::jcard::label::{self as jlabel, PieceKind, SmallArt};
 use crate::jcard::layout::{Fill, Group, Prim};
+use crate::jcard::shape;
 
 /// A size in millimetres.
 fn mm(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>) -> bool {
@@ -27,7 +29,8 @@ impl App {
             ui.add_enabled_ui(l.main_text, |ui| {
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut l.text_top, true, "at the top");
-                    ui.radio_value(&mut l.text_top, false, "at the bottom");
+                    ui.radio_value(&mut l.text_top, false, "at the bottom")
+                        .on_hover_text("Runs on across the recess label, when it shows the design");
                 });
             });
         } else {
@@ -35,9 +38,8 @@ impl App {
         }
         ui.add_space(10.0);
         ui.label(RichText::new("Shutter and recess labels").strong());
-        ui.radio_value(&mut l.small, SmallArt::Continue, "The picture carries on across them")
-            .on_hover_text("Each shows the part of the picture it covers, so the picture looks whole once they're stuck on");
-        ui.radio_value(&mut l.small, SmallArt::Whole, "The whole picture, small");
+        ui.radio_value(&mut l.small, SmallArt::Continue, "The design carries on across them")
+            .on_hover_text("Each shows its part of the picture (and of the names, if they run across), so the label looks whole once they're stuck on");
         ui.radio_value(&mut l.small, SmallArt::Plain, "Plain colour");
         ui.add_enabled_ui(l.small == SmallArt::Plain || !has_pic, |ui| {
             ui.checkbox(&mut l.small_text, "Album on the shutter, artist on the recess");
@@ -79,8 +81,14 @@ impl App {
             });
         }
         ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Room around the small labels").strong())
+                .on_hover_text("How much bigger the main label's cut-out is than the shutter and recess labels: they move, so they need a little room");
+            mm(ui, &mut l.gap, 0.0..=5.0);
+        });
+        ui.add_space(6.0);
         ui.label(
-            RichText::new("\"From the top\" and \"from the right\" place the small labels on the front, so the picture carries on across them. The preview shows them stuck on.")
+            RichText::new("\"From the top\" and \"from the right\" place the small labels on the front; the main label has a cut-out where they go, so together the three make up the whole label. The preview shows them stuck on and as printed.")
                 .size(11.5)
                 .color(DIM),
         );
@@ -94,27 +102,38 @@ impl App {
         let cover = pic.as_ref().map(|(p, w, h)| (p.as_path(), *w, *h));
         let (card, l) = (&j.card, &j.label);
 
-        // The disc: a little bigger than the main label, which sits in its middle.
+        // The disc (72 × 68 mm, or more for a bigger label), the main label in
+        // its middle. Under the cut-out: the metal shutter, and the recess.
         let (dw, dh) = (l.main.w.max(70.0) + 2.0, l.main.h.max(65.0) + 3.0);
         let (mx, my) = ((dw - l.main.w) / 2.0, (dh - l.main.h) / 2.0);
-        let on_disc = l.on_disc();
-        let mut prims = vec![Prim::Rounded { x: 0.0, y: 0.0, w: dw, h: dh, r: [3.5; 4], fill: Fill::Colour([0x3a, 0x3e, 0x47]) }];
-        prims.extend(jlabel::pieces(card, l, &fonts, cover, &on_disc).into_iter().map(|p| p.moved(mx, my)));
-        for (k, x, y) in &on_disc {
-            if *k != PieceKind::Main {
-                prims.push(l.outline(*k, mx + x, my + y, [0x20, 0x20, 0x20]));
+        let body = [0x3a, 0x3e, 0x47];
+        let mut prims = vec![Prim::Shape { pts: shape::rounded(0.0, 0.0, dw, dh, [3.5; 4]), fill: Fill::Colour(body) }];
+        for (k, colour) in [(PieceKind::Recess, [0x2a, 0x2d, 0x34]), (PieceKind::Shutter, [0xa9, 0xae, 0xb6])] {
+            let p = l.piece(k);
+            if p.on {
+                let (x, y) = l.spot(k);
+                let pad = l.gap * 0.6;
+                let (x0, y0) = (mx + x - pad, my + y - pad);
+                prims.push(Prim::Shape { pts: shape::rounded(x0, y0, dw - x0, p.h + 2.0 * pad, [p.r + pad, 0.0, 0.0, p.r + pad]), fill: Fill::Colour(colour) });
             }
         }
-        // The pieces as printed, to the right.
-        let px = dw + 14.0;
+        let on_disc = l.on_disc();
+        prims.extend(jlabel::pieces(card, l, &fonts, cover, &on_disc).into_iter().map(|p| p.moved(mx, my)));
+
+        // As printed, to the right: all three together on white, with the
+        // lines to cut along.
+        let px = dw + 12.0;
         let printed = l.printed();
         let (uw, uh) = l.size();
-        prims.extend(jlabel::pieces(card, l, &fonts, cover, &printed).into_iter().map(|p| p.moved(px, 0.0)));
+        let m = 2.5;
+        prims.push(Prim::Rect { x: px - m, y: (dh - uh) / 2.0 - m, w: uw + 2.0 * m, h: uh + 2.0 * m, colour: [0xff, 0xff, 0xff] });
+        let py = (dh - uh) / 2.0;
+        prims.extend(jlabel::pieces(card, l, &fonts, cover, &printed).into_iter().map(|p| p.moved(px, py)));
         for (k, x, y) in &printed {
-            prims.push(l.outline(*k, px + x, *y, [0x9a, 0x9a, 0x9a]));
+            prims.push(l.cut_line(*k, px + x, py + y, [0x70, 0x70, 0x70]));
         }
 
-        let (tw, th) = (px + uw.max(20.0), dh.max(uh));
+        let (tw, th) = (px + uw.max(20.0) + m, dh.max(uh + 2.0 * m));
         let avail = ui.available_width().max(200.0);
         let scale = (avail / tw).min((max_h - 24.0).max(150.0) / th).min(8.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(avail, th * scale + 24.0), Sense::hover());

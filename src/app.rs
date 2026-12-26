@@ -28,6 +28,7 @@ mod binui;
 mod installui;
 mod updateui;
 mod albumname;
+mod jcarddraw;
 mod jcardui;
 mod labelui;
 

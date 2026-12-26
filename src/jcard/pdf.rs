@@ -51,62 +51,10 @@ pub fn write(pages: &[Page]) -> Result<Vec<u8>, String> {
     let mut contents: Vec<String> = Vec::new();
     for page in pages {
         let mut c = String::new();
-        let y = |v: f32| (page.h - v) * K;
         for g in &page.groups {
+            let mut doc = Doc { c: &mut c, page_h: page.h, fonts: &g.fonts, faces: &mut faces, images: &mut images };
             for p in &g.prims {
-                match p {
-                    Prim::Rect { x, y: top, w, h, colour } => {
-                        c += &format!("{} rg {} {} {} {} re f\n", rgb(colour), n(x * K), n(y(top + h)), n(w * K), n(h * K));
-                    }
-                    Prim::Line { a, b, width, colour, dashed } => {
-                        let dash = if *dashed { format!("[{} {}] 0 d ", n(0.9 * K), n(0.7 * K)) } else { String::new() };
-                        c += &format!("{dash}{} w {} RG {} {} m {} {} l S{}\n", n(width * K), rgb(colour), n(a[0] * K), n(y(a[1])), n(b[0] * K), n(y(b[1])), if *dashed { " [] 0 d" } else { "" });
-                    }
-                    Prim::Image { x, y: top, w, h, path, uv } => {
-                        let i = image_index(&mut images, path, uv);
-                        c += &format!("q {} 0 0 {} {} {} cm /Im{} Do Q\n", n(w * K), n(h * K), n(x * K), n(y(top + h)), i + 1);
-                    }
-                    Prim::Rounded { x, y: top, w, h, r, fill } => {
-                        let path = rounded_path(*x, *top, *w, *h, r, page.h);
-                        match fill {
-                            Fill::Colour(colour) => c += &format!("{} rg {path} f\n", rgb(colour)),
-                            Fill::Outline(width, colour) => c += &format!("{} w {} RG {path} S\n", n(width * K), rgb(colour)),
-                            Fill::Picture(p, uv) => {
-                                let i = image_index(&mut images, p, uv);
-                                // Cut to the rounded shape.
-                                c += &format!("q {path} W n {} 0 0 {} {} {} cm /Im{} Do Q\n", n(w * K), n(h * K), n(x * K), n(y(top + h)), i + 1);
-                            }
-                        }
-                    }
-                    Prim::Text { x, y: base, size, bold, colour, text, angle } => {
-                        // One copy of each typeface, however many cards use it.
-                        let want = g.fonts.face(*bold);
-                        let i = faces.iter().position(|f| f.face().name == want.name && f.face().bytes.len() == want.bytes.len()).unwrap_or_else(|| {
-                            faces.push(UsedFace { face_of: (g.fonts.clone(), *bold), glyphs: Default::default() });
-                            faces.len() - 1
-                        });
-                        let mut hex = String::new();
-                        for ch in text.chars() {
-                            let (gid, adv) = faces[i].face().glyph(ch);
-                            let upem = faces[i].face().upem;
-                            faces[i].glyphs.entry(gid).or_insert((adv * 1000.0 / upem, ch));
-                            hex += &format!("{gid:04X}");
-                        }
-                        let (s, co) = angle.to_radians().sin_cos();
-                        c += &format!(
-                            "BT /F{} {} Tf {} rg {} {} {} {} {} {} Tm <{hex}> Tj ET\n",
-                            i + 1,
-                            n(size * K),
-                            rgb(colour),
-                            n(co),
-                            n(-s),
-                            n(s),
-                            n(co),
-                            n(x * K),
-                            n(y(*base))
-                        );
-                    }
-                }
+                doc.emit(p);
             }
         }
         contents.push(c);
@@ -218,6 +166,105 @@ pub fn write(pages: &[Page]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// A page being written: its content so far, and the typefaces and
+/// pictures the document uses.
+struct Doc<'a> {
+    c: &'a mut String,
+    page_h: f32,
+    fonts: &'a Arc<super::font::Fonts>,
+    faces: &'a mut Vec<UsedFace>,
+    images: &'a mut Vec<(PathBuf, [u32; 4])>,
+}
+
+impl Doc<'_> {
+    fn y(&self, v: f32) -> f32 {
+        (self.page_h - v) * K
+    }
+
+    /// An outline as PDF path operators.
+    fn path(&self, pts: &[super::shape::Pt]) -> String {
+        let mut s = String::new();
+        for (i, p) in pts.iter().enumerate() {
+            s += &format!("{} {} {} ", n(p[0] * K), n(self.y(p[1])), if i == 0 { "m" } else { "l" });
+        }
+        s + "h"
+    }
+
+    fn picture(&mut self, path: &std::path::Path, uv: &[f32; 4], [x, top, w, h]: [f32; 4]) -> String {
+        let i = image_index(self.images, path, uv);
+        format!("q {} 0 0 {} {} {} cm /Im{} Do Q", n(w * K), n(h * K), n(x * K), n(self.y(top + h)), i + 1)
+    }
+
+    fn emit(&mut self, p: &Prim) {
+        match p {
+            Prim::Rect { x, y: top, w, h, colour } => {
+                *self.c += &format!("{} rg {} {} {} {} re f\n", rgb(colour), n(x * K), n(self.y(top + h)), n(w * K), n(h * K));
+            }
+            Prim::Line { a, b, width, colour, dashed } => {
+                let dash = if *dashed { format!("[{} {}] 0 d ", n(0.9 * K), n(0.7 * K)) } else { String::new() };
+                *self.c += &format!("{dash}{} w {} RG {} {} m {} {} l S{}\n", n(width * K), rgb(colour), n(a[0] * K), n(self.y(a[1])), n(b[0] * K), n(self.y(b[1])), if *dashed { " [] 0 d" } else { "" });
+            }
+            Prim::Image { x, y: top, w, h, path, uv } => {
+                let s = self.picture(path, uv, [*x, *top, *w, *h]);
+                *self.c += &s;
+                *self.c += "\n";
+            }
+            Prim::Shape { pts, fill } => {
+                if pts.len() < 3 {
+                    return;
+                }
+                let path = self.path(pts);
+                let s = match fill {
+                    Fill::Colour(colour) => format!("{} rg {path} f\n", rgb(colour)),
+                    Fill::Outline(width, colour) => format!("1 j {} w {} RG {path} S\n", n(width * K), rgb(colour)),
+                    // Cut to the shape.
+                    Fill::Picture { path: file, uv, at } => format!("q {path} W n {} Q\n", self.picture(file, uv, *at)),
+                };
+                *self.c += &s;
+            }
+            Prim::Clip { area, prims, .. } => {
+                if area.len() < 3 {
+                    return;
+                }
+                let path = self.path(area);
+                *self.c += &format!("q {path} W n\n");
+                for p in prims {
+                    self.emit(p);
+                }
+                *self.c += "Q\n";
+            }
+            Prim::Text { x, y: base, size, bold, colour, text, angle } => {
+                // One copy of each typeface, however many cards use it.
+                let want = self.fonts.face(*bold);
+                let i = self.faces.iter().position(|f| f.face().name == want.name && f.face().bytes.len() == want.bytes.len()).unwrap_or_else(|| {
+                    self.faces.push(UsedFace { face_of: (self.fonts.clone(), *bold), glyphs: Default::default() });
+                    self.faces.len() - 1
+                });
+                let mut hex = String::new();
+                for ch in text.chars() {
+                    let (gid, adv) = self.faces[i].face().glyph(ch);
+                    let upem = self.faces[i].face().upem;
+                    self.faces[i].glyphs.entry(gid).or_insert((adv * 1000.0 / upem, ch));
+                    hex += &format!("{gid:04X}");
+                }
+                let (s, co) = angle.to_radians().sin_cos();
+                *self.c += &format!(
+                    "BT /F{} {} Tf {} rg {} {} {} {} {} {} Tm <{hex}> Tj ET\n",
+                    i + 1,
+                    n(size * K),
+                    rgb(colour),
+                    n(co),
+                    n(-s),
+                    n(s),
+                    n(co),
+                    n(x * K),
+                    n(self.y(*base))
+                );
+            }
+        }
+    }
+}
+
 /// The number of a picture (the part `uv` of it) in the document, added if new.
 fn image_index(images: &mut Vec<(PathBuf, [u32; 4])>, path: &std::path::Path, uv: &[f32; 4]) -> usize {
     let key = (path.to_path_buf(), uv.map(|v| (v * 10000.0).round() as u32));
@@ -225,35 +272,6 @@ fn image_index(images: &mut Vec<(PathBuf, [u32; 4])>, path: &std::path::Path, uv
         images.push(key);
         images.len() - 1
     })
-}
-
-/// The outline of a box with rounded corners (radii: top-left, top-right,
-/// bottom-right, bottom-left), as PDF path operators. Measured in mm from
-/// the top of a page `page_h` tall.
-fn rounded_path(x: f32, top: f32, w: f32, h: f32, r: &[f32; 4], page_h: f32) -> String {
-    // How far along a corner's straight edges a curve's handles go, for a
-    // quarter circle.
-    const ARC: f32 = 0.552_284_8;
-    let p = |px: f32, py: f32| format!("{} {}", n(px * K), n((page_h - py) * K));
-    let r = r.map(|v| v.clamp(0.0, w.min(h) / 2.0));
-    let (l, t, rt, b) = (x, top, x + w, top + h);
-    let mut s = format!("{} m ", p(l + r[0], t));
-    // Each corner: a straight edge to the curve's start, then the curve.
-    let corners = [
-        ((rt - r[1], t), (rt, t), (rt, t + r[1])),
-        ((rt, b - r[2]), (rt, b), (rt - r[2], b)),
-        ((l + r[3], b), (l, b), (l, b - r[3])),
-        ((l, t + r[0]), (l, t), (l + r[0], t)),
-    ];
-    for (start, corner, end) in corners {
-        s += &format!("{} l ", p(start.0, start.1));
-        if start != end {
-            let c1 = (start.0 + (corner.0 - start.0) * ARC, start.1 + (corner.1 - start.1) * ARC);
-            let c2 = (end.0 + (corner.0 - end.0) * ARC, end.1 + (corner.1 - end.1) * ARC);
-            s += &format!("{} {} {} c ", p(c1.0, c1.1), p(c2.0, c2.1), p(end.0, end.1));
-        }
-    }
-    s + "h"
 }
 
 fn rgb(c: &[u8; 3]) -> String {

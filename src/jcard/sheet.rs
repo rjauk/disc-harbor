@@ -206,7 +206,7 @@ pub fn page_groups(sheet: &Sheet, plan: &Plan, page: usize, fonts_for: &dyn Fn(&
             groups.push(Group { fonts, prims: prims.iter().map(|p| p.moved(s.x, s.y)).collect() });
             if sheet.cut_lines {
                 for (k, x, y) in spots {
-                    out.push(l.outline(k, s.x + x, s.y + y, [0x70, 0x70, 0x70]));
+                    out.push(l.cut_line(k, s.x + x, s.y + y, [0x70, 0x70, 0x70]));
                 }
             }
             continue;
@@ -341,22 +341,22 @@ mod tests {
     }
 
     #[test]
-    fn six_sets_of_disc_labels_fit_a_page() {
+    fn disc_labels_fill_a_page() {
         let label = |paper| Sheet { entries: vec![Entry { card: Card::default(), copies: 20, label: Some(DiscLabel::default()) }], paper, labels: true, ..Default::default() };
-        for paper in Paper::ALL {
+        for (paper, want) in [(Paper::A4, 8), (Paper::Letter, 6)] {
             let p = plan(&label(paper));
-            assert_eq!(p.spots.iter().filter(|s| s.page == 0).count(), 6, "{paper:?}");
+            assert_eq!(p.spots.iter().filter(|s| s.page == 0).count(), want, "{paper:?}");
         }
-        // Each set's three pieces are on the page, with a cut line each.
+        // Each label's three pieces are on the page, with a cut line each.
         let s = label(Paper::A4);
         let p = plan(&s);
         let groups = page_groups(&s, &p, 0, &|f| super::super::font::load(f));
-        let outlines = groups.iter().flat_map(|g| &g.prims).filter(|p| matches!(p, Prim::Rounded { fill: layout::Fill::Outline(..), .. })).count();
-        assert_eq!(outlines, 18);
-        for g in &groups {
-            for prim in &g.prims {
-                if let Prim::Rounded { x, y, w, h, .. } = prim {
-                    assert!(*x >= EDGE - 0.01 && *y >= EDGE - 0.01 && x + w <= p.page_w - EDGE + 0.01 && y + h <= p.page_h - EDGE + 0.01, "{prim:?}");
+        let outlines: Vec<&Prim> = groups.iter().flat_map(|g| &g.prims).filter(|p| matches!(p, Prim::Shape { fill: layout::Fill::Outline(..), .. })).collect();
+        assert_eq!(outlines.len(), 24);
+        for prim in outlines {
+            if let Prim::Shape { pts, .. } = prim {
+                for q in pts {
+                    assert!(q[0] >= EDGE - 0.01 && q[1] >= EDGE - 0.01 && q[0] <= p.page_w - EDGE + 0.01 && q[1] <= p.page_h - EDGE + 0.01, "{q:?}");
                 }
             }
         }
@@ -387,9 +387,15 @@ mod tests {
             let mut card = card;
             card.cover = Some(pic.into());
             plain.cover = None;
-            let mut text = DiscLabel { small: label::SmallArt::Plain, main_text: true, ..Default::default() };
+            let mut text = DiscLabel { main_text: true, text_top: false, ..Default::default() };
             text.main.r = 5.0;
-            s.entries = vec![Entry { card: card.clone(), copies: 4, label: Some(DiscLabel::default()) }, Entry { card, copies: 1, label: Some(text) }, Entry { card: plain, copies: 2, label: Some(DiscLabel::default()) }];
+            let flat = DiscLabel { small: label::SmallArt::Plain, main_text: true, ..Default::default() };
+            s.entries = vec![
+                Entry { card: card.clone(), copies: 4, label: Some(DiscLabel::default()) },
+                Entry { card: card.clone(), copies: 1, label: Some(text) },
+                Entry { card, copies: 1, label: Some(flat) },
+                Entry { card: plain, copies: 2, label: Some(DiscLabel::default()) },
+            ];
             s.labels = true;
         }
         let pdf = to_pdf(&s, &|f| super::super::font::load(f)).unwrap();

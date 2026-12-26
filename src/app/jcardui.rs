@@ -8,9 +8,13 @@ use std::collections::HashMap;
 use super::*;
 use crate::jcard::font::{self as jfont, Fonts};
 use crate::jcard::label::DiscLabel;
-use crate::jcard::layout::{self, Fill, Group, Prim};
+use super::jcarddraw::draw;
+use crate::jcard::layout::{self, Group, Prim};
 use crate::jcard::sheet::{self, Entry, Paper, Sheet};
 use crate::jcard::{self, Card, CoverFit, DiscFacts, Style, TrackFacts, HEIGHT};
+
+/// Pixels across a cover needs to print sharply on a J-card or disc label.
+const SHARP: u32 = 800;
 
 /// News from looking for a cover.
 enum CoverNews {
@@ -120,32 +124,6 @@ impl JCardUi {
     }
 }
 
-/// The families the preview draws a typeface with.
-fn families(f: &Fonts) -> (egui::FontFamily, egui::FontFamily) {
-    (egui::FontFamily::Name(format!("jcard:{}:r", f.name).into()), egui::FontFamily::Name(format!("jcard:{}:b", f.name).into()))
-}
-
-/// Make a typeface drawable in the preview. False until it's ready (the
-/// frame after it's added).
-fn ensure_family(ctx: &egui::Context, f: &Fonts) -> bool {
-    let (r, b) = families(f);
-    let ready = ctx.fonts(|v| v.definitions().families.contains_key(&r) && v.definitions().families.contains_key(&b));
-    if !ready {
-        for (fam, face) in [(r, &f.regular), (b, &f.bold)] {
-            let name = match &fam {
-                egui::FontFamily::Name(n) => n.to_string(),
-                _ => continue,
-            };
-            ctx.add_font(egui::epaint::text::FontInsert {
-                name,
-                data: egui::FontData::from_owned(face.bytes.to_vec()),
-                families: vec![egui::epaint::text::InsertFontFamily { family: fam, priority: egui::epaint::text::FontPriority::Highest }],
-            });
-        }
-        ctx.request_repaint();
-    }
-    ready
-}
 
 /// A picture as made up for the screenshot preview (a disc on a gradient).
 fn preview_cover() -> Vec<u8> {
@@ -286,9 +264,21 @@ impl App {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let news = (|| {
+                // The longest side of a picture, in pixels.
+                let px = |b: &[u8]| image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok()).map_or(0, |(w, h)| w.max(h));
+                let mut mine: Option<Vec<u8>> = None;
                 for p in &local {
                     if let Some(bytes) = crate::covers::cover_source(p).and_then(|s| crate::covers::read_source(&s)) {
-                        return CoverNews::Found(bytes, "in your music".into());
+                        mine = Some(bytes);
+                        break;
+                    }
+                }
+                // Printed 68-70 mm across, a picture wants about 800 pixels to
+                // look sharp: a smaller one from your music is swapped for a
+                // bigger copy online, when there is one.
+                if let Some(b) = &mine {
+                    if px(b) >= SHARP || nr.is_empty() {
+                        return CoverNews::Found(mine.unwrap_or_default(), "in your music".into());
                     }
                 }
                 if nr.is_empty() {
@@ -299,13 +289,20 @@ impl App {
                     t == na || t.starts_with(&na) || na.starts_with(&t) && !t.is_empty()
                 };
                 let same = |a: &str| norm(a) == nr;
-                match crate::lookup::cover_for_album(&album, &artist, &fits, &same, &|_| {}) {
-                    Ok(Some(m)) => match crate::lookup::group_cover(&m.group_id, 500) {
-                        Some(b) => CoverNews::Found(b, format!("on the Cover Art Archive ({} by {})", m.title, m.artist)),
-                        None => CoverNews::NotFound("The cover couldn't be downloaded. Try again, or choose a picture.".into()),
+                let online = match crate::lookup::cover_for_album(&album, &artist, &fits, &same, &|_| {}) {
+                    // The archive's big size (1200 px), or its usual one.
+                    Ok(Some(m)) => match crate::lookup::group_cover(&m.group_id, 1200).or_else(|| crate::lookup::group_cover(&m.group_id, 500)) {
+                        Some(b) => Ok((b, format!("on the Cover Art Archive ({} by {})", m.title, m.artist))),
+                        None => Err("The cover couldn't be downloaded. Try again, or choose a picture.".to_string()),
                     },
-                    Ok(None) => CoverNews::NotFound(format!("No cover found for \"{album}\" by {artist}. Check the names, or choose a picture.")),
-                    Err(e) => CoverNews::NotFound(e),
+                    Ok(None) => Err(format!("No cover found for \"{album}\" by {artist}. Check the names, or choose a picture.")),
+                    Err(e) => Err(e),
+                };
+                match (online, mine) {
+                    (Ok((b, from)), Some(m)) if px(&b) > px(&m) => CoverNews::Found(b, format!("{from}, sharper than the one in your music")),
+                    (_, Some(m)) => CoverNews::Found(m, "in your music".into()),
+                    (Ok((b, from)), None) => CoverNews::Found(b, from),
+                    (Err(e), None) => CoverNews::NotFound(e),
                 }
             })();
             let _ = tx.send(news);
@@ -500,10 +497,14 @@ impl App {
     pub(super) fn jcard_picture_row(&mut self, ui: &mut egui::Ui) {
         let looking = self.jcard.looking.is_some();
         let cover = self.jcard.card.cover.clone().filter(|p| p.is_file());
+        let mut small = None;
         ui.horizontal(|ui| {
             if let Some(p) = &cover {
-                if let Some((tex, _, _)) = picture(&mut self.jcard.pictures, ui.ctx(), p) {
-                    ui.add(egui::Image::new((tex.id(), Vec2::splat(64.0))));
+                if let Some((tex, w, h)) = picture(&mut self.jcard.pictures, ui.ctx(), p) {
+                    ui.add(egui::Image::new((tex.id(), Vec2::splat(64.0)))).on_hover_text(format!("{w} × {h} pixels"));
+                    if (*w).max(*h) < SHARP {
+                        small = Some((*w).max(*h));
+                    }
                 }
             } else {
                 ui.label(RichText::new("No picture yet.").color(DIM));
@@ -532,6 +533,13 @@ impl App {
                 }
             });
         });
+        if let Some(px) = small {
+            ui.label(
+                RichText::new(format!("This picture is only {px} pixels across, so it may print a little soft. \"Find the cover\" looks online for a bigger one (with the artist filled in)."))
+                    .size(11.5)
+                    .color(AMBER),
+            );
+        }
     }
 
     fn jcard_spine(&mut self, ui: &mut egui::Ui) {
@@ -1021,86 +1029,3 @@ pub(super) fn picture<'a>(cache: &'a mut HashMap<PathBuf, Option<(egui::TextureH
         .as_ref()
 }
 
-/// Draw shapes laid out in mm: `origin` is where (0, 0) goes on screen and
-/// `scale` is points per mm.
-pub(super) fn draw(
-    ctx: &egui::Context,
-    painter: &egui::Painter,
-    groups: &[Group],
-    origin: Pos2,
-    scale: f32,
-    pictures: &mut HashMap<PathBuf, Option<(egui::TextureHandle, u32, u32)>>,
-    calib: &mut HashMap<(String, bool), f32>,
-) {
-    let at = |x: f32, y: f32| Pos2::new(origin.x + x * scale, origin.y + y * scale);
-    let col = |c: &[u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
-    for g in groups {
-        let ready = ensure_family(ctx, &g.fonts);
-        let (fam_r, fam_b) = families(&g.fonts);
-        for p in &g.prims {
-            match p {
-                Prim::Rect { x, y, w, h, colour } => {
-                    painter.rect_filled(Rect::from_min_max(at(*x, *y), at(x + w, y + h)), 0.0, col(colour));
-                }
-                Prim::Line { a, b, width, colour, dashed } => {
-                    let stroke = Stroke::new((width * scale).max(0.6), col(colour));
-                    let pts = [at(a[0], a[1]), at(b[0], b[1])];
-                    if *dashed {
-                        painter.extend(egui::Shape::dashed_line(&pts, stroke, 0.9 * scale, 0.7 * scale));
-                    } else {
-                        painter.line_segment(pts, stroke);
-                    }
-                }
-                Prim::Image { x, y, w, h, path, uv } => {
-                    if let Some((tex, _, _)) = picture(pictures, ctx, path) {
-                        let uv = Rect::from_min_max(Pos2::new(uv[0], uv[1]), Pos2::new(uv[2], uv[3]));
-                        painter.image(tex.id(), Rect::from_min_max(at(*x, *y), at(x + w, y + h)), uv, Color32::WHITE);
-                    }
-                }
-                Prim::Rounded { x, y, w, h, r, fill } => {
-                    let rect = Rect::from_min_max(at(*x, *y), at(x + w, y + h));
-                    let px = |v: f32| (v * scale).round().clamp(0.0, 255.0) as u8;
-                    let corners = egui::CornerRadius { nw: px(r[0]), ne: px(r[1]), se: px(r[2]), sw: px(r[3]) };
-                    match fill {
-                        Fill::Colour(c) => {
-                            painter.rect_filled(rect, corners, col(c));
-                        }
-                        Fill::Outline(width, c) => {
-                            painter.rect_stroke(rect, corners, Stroke::new((width * scale).max(0.6), col(c)), egui::StrokeKind::Middle);
-                        }
-                        Fill::Picture(path, uv) => {
-                            if let Some((tex, _, _)) = picture(pictures, ctx, path) {
-                                let uv = Rect::from_min_max(Pos2::new(uv[0], uv[1]), Pos2::new(uv[2], uv[3]));
-                                painter.add(egui::epaint::RectShape::filled(rect, corners, Color32::WHITE).with_texture(tex.id(), uv));
-                            }
-                        }
-                    }
-                }
-                Prim::Text { x, y, size, bold, colour, text, angle } => {
-                    if !ready {
-                        continue;
-                    }
-                    let fam = if *bold { fam_b.clone() } else { fam_r.clone() };
-                    let face = g.fonts.face(*bold);
-                    let k = *calib.entry((g.fonts.name.clone(), *bold)).or_insert_with(|| {
-                        let sample = "Hamburgefonstiv 0123";
-                        let gal = painter.layout_no_wrap(sample.into(), egui::FontId::new(100.0, fam.clone()), Color32::WHITE);
-                        let w = gal.size().x;
-                        if w > 0.0 { face.width(sample, 100.0) / w } else { 1.0 }
-                    });
-                    let px = size * scale * k;
-                    if px < 1.0 {
-                        continue;
-                    }
-                    let galley = painter.layout_no_wrap(text.clone(), egui::FontId::new(px, fam), col(colour));
-                    let base = galley.rows.first().and_then(|r| r.row.glyphs.first().map(|g| r.pos.y + g.pos.y)).unwrap_or(galley.size().y * 0.8);
-                    let a = angle.to_radians();
-                    let anchor = at(*x, *y);
-                    // The galley's corner sits `base` above the baseline, turned with the text.
-                    let pos = anchor - Vec2::new(-base * a.sin(), base * a.cos());
-                    painter.add(egui::epaint::TextShape::new(pos, galley, col(colour)).with_angle(a));
-                }
-            }
-        }
-    }
-}

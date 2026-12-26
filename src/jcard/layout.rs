@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use super::font::{fit, size_to_fit, Face, Fonts};
+use super::shape::Pt;
 use super::{Card, CoverFit, Panel, HEIGHT};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -16,17 +17,22 @@ pub enum Prim {
     /// Text starting at (x, y) on its baseline, turned `angle` degrees
     /// clockwise (90: reads top to bottom; -90: bottom to top).
     Text { x: f32, y: f32, size: f32, bold: bool, colour: [u8; 3], text: String, angle: f32 },
-    /// A box with rounded corners (radii in mm: top-left, top-right,
-    /// bottom-right, bottom-left), filled, showing a picture, or outlined.
-    Rounded { x: f32, y: f32, w: f32, h: f32, r: [f32; 4], fill: Fill },
+    /// A shape (a closed outline, see [`super::shape`]): filled, showing a
+    /// picture, or just its edge.
+    Shape { pts: Vec<Pt>, fill: Fill },
+    /// Shapes shown only inside the outline `area`. `rects` are rectangles
+    /// that together make it up, for drawing on screen (which can only cut
+    /// to rectangles).
+    Clip { area: Vec<Pt>, rects: Vec<[f32; 4]>, prims: Vec<Prim> },
 }
 
-/// What's inside a [`Prim::Rounded`] box.
+/// What's inside a [`Prim::Shape`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fill {
     Colour([u8; 3]),
-    /// The part `uv` of a picture, as in [`Prim::Image`].
-    Picture(PathBuf, [f32; 4]),
+    /// A picture placed over the box `at` (x, y, w, h), showing its part
+    /// `uv` as in [`Prim::Image`], and seen only inside the shape.
+    Picture { path: PathBuf, uv: [f32; 4], at: [f32; 4] },
     /// Just its edge: a line this wide (mm), in this colour.
     Outline(f32, [u8; 3]),
 }
@@ -42,9 +48,23 @@ impl Prim {
     pub fn moved(&self, dx: f32, dy: f32) -> Prim {
         let mut p = self.clone();
         match &mut p {
-            Prim::Rect { x, y, .. } | Prim::Image { x, y, .. } | Prim::Text { x, y, .. } | Prim::Rounded { x, y, .. } => {
+            Prim::Rect { x, y, .. } | Prim::Image { x, y, .. } | Prim::Text { x, y, .. } => {
                 *x += dx;
                 *y += dy;
+            }
+            Prim::Shape { pts, fill } => {
+                *pts = super::shape::moved(pts, dx, dy);
+                if let Fill::Picture { at, .. } = fill {
+                    at[0] += dx;
+                    at[1] += dy;
+                }
+            }
+            Prim::Clip { area, rects, prims } => {
+                *area = super::shape::moved(area, dx, dy);
+                for r in rects.iter_mut() {
+                    *r = [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
+                }
+                *prims = prims.iter().map(|p| p.moved(dx, dy)).collect();
             }
             Prim::Line { a, b, .. } => {
                 a[0] += dx;
