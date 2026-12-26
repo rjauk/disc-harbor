@@ -1,4 +1,4 @@
-//! The disc label's pages in the "J-card & disc label..." window: the
+//! The disc label's pages in the "Label maker..." window: the
 //! picture and names, the pieces' sizes, and the preview (the label stuck
 //! on a disc, and the pieces as they print).
 

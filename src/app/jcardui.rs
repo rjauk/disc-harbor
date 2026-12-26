@@ -1,4 +1,4 @@
-//! "J-card & disc label...": a printable insert for the MiniDisc case and
+//! "Label maker...": a printable insert for the MiniDisc case and
 //! stick-on labels for the disc, made from the disc in the recorder, and the
 //! print sheets that put several on a page. (The disc label's own pages are
 //! in `labelui`.)
@@ -178,10 +178,10 @@ impl App {
         Some(DiscFacts { title: d.title.clone(), tracks, groups, modes })
     }
 
-    /// The "J-card & disc label..." button on the recorder's tab.
+    /// The "Label maker..." button on the recorder's tab.
     pub(super) fn jcard_button(&mut self, ui: &mut egui::Ui, has_tracks: bool) {
         if ui
-            .add_enabled(has_tracks, egui::Button::new("J-card & disc label..."))
+            .add_enabled(has_tracks, egui::Button::new("Label maker..."))
             .on_hover_text("Make a printed insert for this disc's case (the cover, the spine and the track list) and stick-on labels for the disc itself, filled in from the disc")
             .on_disabled_hover_text("The disc has no tracks yet")
             .clicked()
@@ -367,7 +367,7 @@ impl App {
     fn jcard_editor(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let room = ctx.content_rect().size();
-        egui::Window::new("J-card and disc label")
+        egui::Window::new("Label maker")
             .id(egui::Id::unique("jcard-editor"))
             .open(&mut open)
             .collapsible(false)
@@ -872,9 +872,9 @@ impl App {
                         ui.separator();
                         if s.entries.is_empty() {
                             let how = if labels {
-                                "No disc labels yet. Open \"J-card & disc label...\" on a disc's tab, choose \"Disc label\" and press \"Add to the print sheet\"; do the same for other discs to print several together."
+                                "No disc labels yet. Open \"Label maker...\" on a disc's tab, choose \"Disc label\" and press \"Add to the print sheet\"; do the same for other discs to print several together."
                             } else {
-                                "No cards yet. Open \"J-card & disc label...\" on a disc's tab and press \"Add to the print sheet\"; do the same for other discs to print several together."
+                                "No cards yet. Open \"Label maker...\" on a disc's tab and press \"Add to the print sheet\"; do the same for other discs to print several together."
                             };
                             ui.label(RichText::new(how).color(DIM));
                         }

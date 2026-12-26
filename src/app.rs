@@ -544,7 +544,7 @@ impl App {
             }
             // "Name from album", filled in, once the demo disc is read.
             app.namer.preview_pending = std::env::var_os("DISC_HARBOR_PREVIEW_NAMER").is_some();
-            // "J-card & disc label..." (1, tracks, sheet, label, label-sizes
+            // "Label maker..." (1, tracks, sheet, label, label-sizes
             // or label-sheet), once the demo disc is read.
             app.jcard.preview_pending = std::env::var("DISC_HARBOR_PREVIEW_JCARD").ok();
             app.dev.disc_sel.insert(1);
