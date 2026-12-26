@@ -1,4 +1,4 @@
-# Builds Disc Harbor for Windows and Linux on GitHub's computers.
+# Builds Disc Harbor for Windows, Linux and macOS on GitHub's computers.
 #
 # - Every push and pull request: the builds run, so a change that breaks
 #   one system shows up straight away (the packages are kept for a few days
@@ -7,10 +7,10 @@
 #   then a GitHub Release is drafted with the downloads attached.
 #   Check it and press "Publish release" on the Releases page.
 #
-# macOS is paused for now: GitHub kept cancelling the Mac build because it
-# had no Mac free ("not acquired by Runner ... capacity constraints"), which
-# blocked whole releases. It only runs when started by hand: Actions ›
-# Build and release › Run workflow, with "Also build for macOS" ticked.
+# macOS is back on, but GitHub has at times had no Mac free ("not acquired
+# by Runner ... capacity constraints"). So a release only waits for Windows
+# and Linux to succeed: the Mac download is attached when its build worked,
+# and left out (without blocking the release) when it didn't.
 #
 # See packaging/DISTRIBUTING.md.
 
@@ -22,11 +22,6 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
-    inputs:
-      macos:
-        description: "Also build for macOS (paused by default: GitHub is short of Macs)"
-        type: boolean
-        default: false
 
 # Builds only read the code; only the release job (below) may write.
 permissions:
@@ -84,9 +79,9 @@ jobs:
 
   macos:
     name: macOS (Apple silicon + Intel)
-    # Paused (see the top of this file): only when started by hand.
-    if: ${{ inputs.macos == true }}
     runs-on: macos-latest
+    # A normal build takes about 10 minutes; don't hang on a stuck Mac.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -103,9 +98,12 @@ jobs:
 
   release:
     name: Draft the GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
-    # macOS isn't listed while it's paused, so a missing Mac can't block a release.
-    needs: [windows, linux]
+    # Waits for all three, but only Windows and Linux have to succeed: a
+    # missing or failed Mac build leaves the .dmg out instead of blocking.
+    needs: [windows, linux, macos]
+    if: >-
+      ${{ always() && startsWith(github.ref, 'refs/tags/v')
+      && needs.windows.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -126,6 +124,9 @@ jobs:
       # next to it, from its author's release of the same version.
       - name: atracdenc's source code
         run: curl -fsSL -o downloads/atracdenc-0.2.3-source.tar.xz https://github.com/dcherednik/atracdenc/releases/download/0.2.3/atracdenc-0.2.3.tar.xz
+      - name: Note a missing Mac download
+        if: ${{ needs.macos.result != 'success' }}
+        run: echo "::warning::The macOS build didn't finish (${{ needs.macos.result }}), so this release has no .dmg."
       - name: Checksums
         run: cd downloads && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
