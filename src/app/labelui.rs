@@ -73,8 +73,15 @@ impl App {
                     if k != PieceKind::Main {
                         ui.label("From the top").on_hover_text("Where it sits on the front: from the main label's top edge");
                         mm(ui, &mut p.top, -30.0..=150.0);
-                        ui.label("From the right").on_hover_text("Where it sits on the front: from the main label's right edge");
-                        mm(ui, &mut p.right, -30.0..=150.0);
+                        if k == PieceKind::Shutter {
+                            ui.label("From the right").on_hover_text("Where it sits on the front: from the main label's right edge");
+                            mm(ui, &mut p.right, -30.0..=150.0);
+                        } else {
+                            ui.label("Shift right").on_hover_text(
+                                "From the shutter label's left edge (0 lines them up). The recess label stops short on the right, because the shutter slides over the recess",
+                            );
+                            mm(ui, &mut p.left, -30.0..=150.0);
+                        }
                         ui.end_row();
                     }
                 });
@@ -88,7 +95,7 @@ impl App {
         });
         ui.add_space(6.0);
         ui.label(
-            RichText::new("\"From the top\" and \"from the right\" place the small labels on the front; the main label has a cut-out where they go, so together the three make up the whole label. The preview shows them stuck on and as printed.")
+            RichText::new("These place the small labels on the front: the recess label lines up with the shutter label on the left, and stops short on the right so the shutter can slide over it. The main label has a cut-out where they go, so together the three make up the whole label. The preview shows them stuck on and as printed.")
                 .size(11.5)
                 .color(DIM),
         );

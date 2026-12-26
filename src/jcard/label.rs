@@ -59,12 +59,17 @@ pub struct Piece {
     /// on the small ones.
     pub r: f32,
     pub top: f32,
+    /// The shutter label: from the main label's right edge.
     pub right: f32,
+    /// The recess label: from the shutter label's left edge (they line up
+    /// on the left; the recess label stops short on the right, where the
+    /// shutter slides over the recess).
+    pub left: f32,
 }
 
 impl Default for Piece {
     fn default() -> Self {
-        Self { on: true, w: 70.0, h: 65.0, r: 3.0, top: 0.0, right: 0.0 }
+        Self { on: true, w: 70.0, h: 65.0, r: 3.0, top: 0.0, right: 0.0, left: 0.0 }
     }
 }
 
@@ -107,8 +112,8 @@ impl Default for DiscLabel {
     fn default() -> Self {
         Self {
             main: Piece::default(),
-            shutter: Piece { on: true, w: 26.0, h: 18.0, r: 2.0, top: 21.0, right: 0.0 },
-            recess: Piece { on: true, w: 25.0, h: 17.0, r: 2.0, top: 40.5, right: 0.0 },
+            shutter: Piece { on: true, w: 26.0, h: 18.0, r: 2.0, top: 21.0, right: 0.0, left: 0.0 },
+            recess: Piece { on: true, w: 25.0, h: 17.0, r: 2.0, top: 40.5, right: 0.0, left: 0.0 },
             gap: 1.0,
             show_cover: true,
             main_text: false,
@@ -144,9 +149,11 @@ impl DiscLabel {
     /// label's top-left.
     pub fn spot(&self, k: PieceKind) -> (f32, f32) {
         let p = self.piece(k);
+        let shutter_left = self.main.w - self.shutter.right - self.shutter.w;
         match k {
             PieceKind::Main => (0.0, 0.0),
-            _ => (self.main.w - p.right - p.w, p.top),
+            PieceKind::Shutter => (shutter_left, p.top),
+            PieceKind::Recess => (shutter_left + p.left, p.top),
         }
     }
 
@@ -403,7 +410,12 @@ mod tests {
         alone.main.on = false;
         let spots = alone.printed();
         assert_eq!(spots[0], (PieceKind::Shutter, 0.0, 0.0));
-        assert_eq!(spots[1], (PieceKind::Recess, 1.0, 19.5));
+        // Lined up on the left: the recess label stops 1 mm short on the right.
+        assert_eq!(spots[1], (PieceKind::Recess, 0.0, 19.5));
+        let (sx, _) = l.spot(PieceKind::Shutter);
+        let (rx, _) = l.spot(PieceKind::Recess);
+        assert_eq!((sx, rx), (44.0, 44.0));
+        assert_eq!(rx + l.recess.w, 69.0);
     }
 
     #[test]
