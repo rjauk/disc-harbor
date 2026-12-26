@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::font::Fonts;
+use super::label::{self, DiscLabel};
 use super::layout::{self, Group, Prim};
 use super::{Card, HEIGHT};
 
@@ -41,11 +42,30 @@ impl Paper {
 pub const EDGE: f32 = 8.0;
 pub const GAP: f32 = 3.0;
 
-/// A card waiting to be printed, and how many of it.
+/// A card (or a disc label) waiting to be printed, and how many of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
+    /// The J-card; for a disc label, where its album, artist, picture,
+    /// colours and typeface come from.
     pub card: Card,
     pub copies: u32,
+    /// Set for a disc label rather than a J-card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<DiscLabel>,
+}
+
+impl Entry {
+    pub fn card(card: Card, copies: u32) -> Entry {
+        Entry { card, copies, label: None }
+    }
+
+    /// The room one copy takes on the paper (mm).
+    pub fn size(&self) -> (f32, f32) {
+        match &self.label {
+            Some(l) => l.size(),
+            None => (self.card.style.width(), HEIGHT),
+        }
+    }
 }
 
 /// The cards to print, and how.
@@ -58,11 +78,15 @@ pub struct Sheet {
     pub cut_lines: bool,
     /// Dashed lines where the card folds.
     pub fold_lines: bool,
+    /// The sheet of disc labels (kept apart from the J-cards: they're
+    /// printed on sticker paper).
+    #[serde(skip)]
+    pub labels: bool,
 }
 
 impl Default for Sheet {
     fn default() -> Self {
-        Self { entries: Vec::new(), paper: Paper::A4, cut_lines: true, fold_lines: true }
+        Self { entries: Vec::new(), paper: Paper::A4, cut_lines: true, fold_lines: true, labels: false }
     }
 }
 
@@ -95,7 +119,10 @@ pub fn plan(sheet: &Sheet) -> Plan {
         .entries
         .iter()
         .enumerate()
-        .flat_map(|(i, e)| std::iter::repeat_n((i, e.card.style.width(), HEIGHT), e.copies as usize))
+        .flat_map(|(i, e)| {
+            let (w, h) = e.size();
+            std::iter::repeat_n((i, w, h), e.copies as usize)
+        })
         .collect();
     let (w, h) = sheet.paper.size();
     let upright = pack(&cards, w, h);
@@ -168,10 +195,23 @@ pub fn page_groups(sheet: &Sheet, plan: &Plan, page: usize, fonts_for: &dyn Fn(&
     let mut out = Vec::new();
     let grey = [0x9a, 0x9a, 0x9a];
     for s in plan.spots.iter().filter(|s| s.page == page) {
-        let card = &sheet.entries[s.entry].card;
+        let entry = &sheet.entries[s.entry];
+        let card = &entry.card;
         let fonts = fonts_for(&card.font);
         let pic = picture_size(&card.cover);
-        let prims = layout::card(card, &fonts, pic.as_ref().map(|(p, w, h)| (p.as_path(), *w, *h)));
+        let pic = pic.as_ref().map(|(p, w, h)| (p.as_path(), *w, *h));
+        if let Some(l) = &entry.label {
+            let spots = l.printed();
+            let prims = label::pieces(card, l, &fonts, pic, &spots);
+            groups.push(Group { fonts, prims: prims.iter().map(|p| p.moved(s.x, s.y)).collect() });
+            if sheet.cut_lines {
+                for (k, x, y) in spots {
+                    out.push(l.outline(k, s.x + x, s.y + y, [0x70, 0x70, 0x70]));
+                }
+            }
+            continue;
+        }
+        let prims = layout::card(card, &fonts, pic);
         groups.push(Group { fonts, prims: prims.iter().map(|p| p.moved(s.x, s.y)).collect() });
         let (w, h) = (card.style.width(), HEIGHT);
         if sheet.fold_lines {
@@ -215,18 +255,22 @@ pub fn to_pdf(sheet: &Sheet, fonts_for: &dyn Fn(&str) -> Arc<Fonts>) -> Result<V
     super::pdf::write(&pages)
 }
 
-fn sheet_file() -> Option<PathBuf> {
-    super::dir().map(|d| d.join("sheet.json"))
+fn sheet_file(labels: bool) -> Option<PathBuf> {
+    super::dir().map(|d| d.join(if labels { "label-sheet.json" } else { "sheet.json" }))
 }
 
 impl Sheet {
-    /// The print sheet as it was left.
-    pub fn load() -> Sheet {
-        sheet_file().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    /// The print sheet (of J-cards, or of disc labels) as it was left.
+    pub fn load(labels: bool) -> Sheet {
+        let mut s: Sheet = sheet_file(labels).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        s.labels = labels;
+        // Only the right kind belongs on each sheet.
+        s.entries.retain(|e| e.label.is_some() == labels);
+        s
     }
 
     pub fn save(&self) {
-        let Some(p) = sheet_file() else { return };
+        let Some(p) = sheet_file(self.labels) else { return };
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
@@ -248,7 +292,7 @@ mod tests {
 
     fn sheet(style: Style, copies: u32, paper: Paper) -> Sheet {
         let card = Card { style, ..Default::default() };
-        Sheet { entries: vec![Entry { card, copies }], paper, ..Default::default() }
+        Sheet { entries: vec![Entry::card(card, copies)], paper, ..Default::default() }
     }
 
     fn per_page(style: Style, paper: Paper) -> usize {
@@ -291,9 +335,31 @@ mod tests {
     #[test]
     fn mixed_cards_share_pages() {
         let mut s = sheet(Style::FoldOut1, 1, Paper::A4);
-        s.entries.push(Entry { card: Card { style: Style::Standard, ..Default::default() }, copies: 2 });
+        s.entries.push(Entry::card(Card { style: Style::Standard, ..Default::default() }, 2));
         let p = plan(&s);
         assert_eq!(p.pages, 1);
+    }
+
+    #[test]
+    fn six_sets_of_disc_labels_fit_a_page() {
+        let label = |paper| Sheet { entries: vec![Entry { card: Card::default(), copies: 20, label: Some(DiscLabel::default()) }], paper, labels: true, ..Default::default() };
+        for paper in Paper::ALL {
+            let p = plan(&label(paper));
+            assert_eq!(p.spots.iter().filter(|s| s.page == 0).count(), 6, "{paper:?}");
+        }
+        // Each set's three pieces are on the page, with a cut line each.
+        let s = label(Paper::A4);
+        let p = plan(&s);
+        let groups = page_groups(&s, &p, 0, &|f| super::super::font::load(f));
+        let outlines = groups.iter().flat_map(|g| &g.prims).filter(|p| matches!(p, Prim::Rounded { fill: layout::Fill::Outline(..), .. })).count();
+        assert_eq!(outlines, 18);
+        for g in &groups {
+            for prim in &g.prims {
+                if let Prim::Rounded { x, y, w, h, .. } = prim {
+                    assert!(*x >= EDGE - 0.01 && *y >= EDGE - 0.01 && x + w <= p.page_w - EDGE + 0.01 && y + h <= p.page_h - EDGE + 0.01, "{prim:?}");
+                }
+            }
+        }
     }
 
     /// Writes a sample sheet to target/jcard-sample.pdf to look at by eye:
@@ -311,7 +377,21 @@ mod tests {
         let card = from_disc(&d);
         let mut two = card.clone();
         two.style = Style::FoldOut2;
-        let s = Sheet { entries: vec![Entry { card, copies: 2 }, Entry { card: two, copies: 1 }], ..Default::default() };
+        let mut s = Sheet { entries: vec![Entry::card(card.clone(), 2), Entry::card(two, 1)], ..Default::default() };
+        if std::env::var("JCARD_SAMPLE").as_deref() == Ok("labels") {
+            // A picture with a grid on it, to see it carry on across the pieces.
+            let pic = concat!(env!("CARGO_MANIFEST_DIR"), "/target/jcard-sample-cover.png");
+            let img = image::RgbImage::from_fn(600, 600, |x, y| if x % 60 < 4 || y % 60 < 4 { image::Rgb([250, 250, 250]) } else { image::Rgb([(x / 3) as u8, 60, (y / 3) as u8]) });
+            img.save(pic).unwrap();
+            let mut plain = card.clone();
+            let mut card = card;
+            card.cover = Some(pic.into());
+            plain.cover = None;
+            let mut text = DiscLabel { small: label::SmallArt::Plain, main_text: true, ..Default::default() };
+            text.main.r = 5.0;
+            s.entries = vec![Entry { card: card.clone(), copies: 4, label: Some(DiscLabel::default()) }, Entry { card, copies: 1, label: Some(text) }, Entry { card: plain, copies: 2, label: Some(DiscLabel::default()) }];
+            s.labels = true;
+        }
         let pdf = to_pdf(&s, &|f| super::super::font::load(f)).unwrap();
         std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/target/jcard-sample.pdf"), pdf).unwrap();
     }

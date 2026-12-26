@@ -16,6 +16,19 @@ pub enum Prim {
     /// Text starting at (x, y) on its baseline, turned `angle` degrees
     /// clockwise (90: reads top to bottom; -90: bottom to top).
     Text { x: f32, y: f32, size: f32, bold: bool, colour: [u8; 3], text: String, angle: f32 },
+    /// A box with rounded corners (radii in mm: top-left, top-right,
+    /// bottom-right, bottom-left), filled, showing a picture, or outlined.
+    Rounded { x: f32, y: f32, w: f32, h: f32, r: [f32; 4], fill: Fill },
+}
+
+/// What's inside a [`Prim::Rounded`] box.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fill {
+    Colour([u8; 3]),
+    /// The part `uv` of a picture, as in [`Prim::Image`].
+    Picture(PathBuf, [f32; 4]),
+    /// Just its edge: a line this wide (mm), in this colour.
+    Outline(f32, [u8; 3]),
 }
 
 /// Shapes drawn with one typeface (a card's own).
@@ -29,7 +42,7 @@ impl Prim {
     pub fn moved(&self, dx: f32, dy: f32) -> Prim {
         let mut p = self.clone();
         match &mut p {
-            Prim::Rect { x, y, .. } | Prim::Image { x, y, .. } | Prim::Text { x, y, .. } => {
+            Prim::Rect { x, y, .. } | Prim::Image { x, y, .. } | Prim::Text { x, y, .. } | Prim::Rounded { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }
@@ -134,7 +147,7 @@ fn across(f: &Face, text: &str, size: f32, cx: f32, cy: f32, down: bool, bold: b
 }
 
 /// A line of text centred on `cx`, its baseline at `y`.
-fn centred(f: &Face, text: &str, size: f32, cx: f32, y: f32, bold: bool, colour: [u8; 3]) -> Prim {
+pub(super) fn centred(f: &Face, text: &str, size: f32, cx: f32, y: f32, bold: bool, colour: [u8; 3]) -> Prim {
     Prim::Text { x: cx - f.width(text, size) / 2.0, y, size, bold, colour, text: text.into(), angle: 0.0 }
 }
 
@@ -192,7 +205,7 @@ fn front(card: &Card, fonts: &Fonts, cover: Option<(&Path, u32, u32)>, x: f32, w
 }
 
 /// The album (bold) and artist under the picture, from `top`.
-fn names(fonts: &Fonts, card: &Card, cx: f32, top: f32, width: f32, out: &mut Vec<Prim>) {
+pub(super) fn names(fonts: &Fonts, card: &Card, cx: f32, top: f32, width: f32, out: &mut Vec<Prim>) {
     let (title, artist) = (card.title.trim(), card.artist.trim());
     let mut y = top;
     if !title.is_empty() {
@@ -210,7 +223,7 @@ fn names(fonts: &Fonts, card: &Card, cx: f32, top: f32, width: f32, out: &mut Ve
 
 /// `text` broken into at most `max_lines` lines of `width`, at the biggest
 /// size from `max` to `min` that manages it.
-fn wrap_to_fit(f: &Face, text: &str, width: f32, max_lines: usize, max: f32, min: f32) -> (f32, Vec<String>) {
+pub(super) fn wrap_to_fit(f: &Face, text: &str, width: f32, max_lines: usize, max: f32, min: f32) -> (f32, Vec<String>) {
     let mut size = max;
     loop {
         let lines = wrap(f, text, size, width);

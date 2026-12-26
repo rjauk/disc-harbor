@@ -29,6 +29,7 @@ mod installui;
 mod updateui;
 mod albumname;
 mod jcardui;
+mod labelui;
 
 // Palette (original design).
 /// Where people can support the project.
@@ -542,7 +543,8 @@ impl App {
             }
             // "Name from album", filled in, once the demo disc is read.
             app.namer.preview_pending = std::env::var_os("DISC_HARBOR_PREVIEW_NAMER").is_some();
-            // "J-card..." (or its print sheet), once the demo disc is read.
+            // "J-card & disc label..." (1, tracks, sheet, label, label-sizes
+            // or label-sheet), once the demo disc is read.
             app.jcard.preview_pending = std::env::var("DISC_HARBOR_PREVIEW_JCARD").ok();
             app.dev.disc_sel.insert(1);
             if std::env::var_os("DISC_HARBOR_PREVIEW_COVERS").is_some() {

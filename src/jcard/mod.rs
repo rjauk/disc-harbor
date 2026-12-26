@@ -9,10 +9,12 @@
 //!
 //! - [`font`]: the typeface and its measurements;
 //! - [`layout`]: where everything goes on a card, in millimetres;
+//! - [`label`]: stick-on labels for the disc itself, made from the same card;
 //! - [`sheet`]: cards arranged on A4 or US Letter paper;
 //! - [`pdf`]: the sheet written as a PDF, true to size, ready to print.
 
 pub mod font;
+pub mod label;
 pub mod layout;
 pub mod pdf;
 pub mod sheet;
@@ -417,24 +419,36 @@ pub fn keep_cover(bytes: &[u8]) -> Option<PathBuf> {
 
 /// Designs saved per disc, so a card opens as it was left.
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Designs {
     cards: std::collections::BTreeMap<String, Card>,
+    labels: std::collections::BTreeMap<String, label::DiscLabel>,
 }
 
 fn designs_file() -> Option<PathBuf> {
     dir().map(|d| d.join("designs.json"))
 }
 
-pub fn saved_design(key: &str) -> Option<Card> {
+fn designs() -> Option<Designs> {
     let text = std::fs::read_to_string(designs_file()?).ok()?;
-    let d: Designs = serde_json::from_str(&text).ok()?;
-    d.cards.get(key).cloned()
+    serde_json::from_str(&text).ok()
 }
 
-pub fn save_design(key: &str, card: &Card) {
+pub fn saved_design(key: &str) -> Option<Card> {
+    designs()?.cards.get(key).cloned()
+}
+
+/// The disc label as it was left for this disc.
+pub fn saved_label(key: &str) -> Option<label::DiscLabel> {
+    designs()?.labels.get(key).cloned()
+}
+
+/// Keep the card and the disc label for this disc.
+pub fn save_design(key: &str, card: &Card, disc_label: &label::DiscLabel) {
     let Some(path) = designs_file() else { return };
-    let mut d: Designs = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut d = designs().unwrap_or_default();
     d.cards.insert(key.to_string(), card.clone());
+    d.labels.insert(key.to_string(), disc_label.clone());
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }

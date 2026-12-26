@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::font::Face;
-use super::layout::{Group, Prim};
+use super::layout::{Fill, Group, Prim};
 
 /// Points per millimetre.
 const K: f32 = 72.0 / 25.4;
@@ -63,12 +63,20 @@ pub fn write(pages: &[Page]) -> Result<Vec<u8>, String> {
                         c += &format!("{dash}{} w {} RG {} {} m {} {} l S{}\n", n(width * K), rgb(colour), n(a[0] * K), n(y(a[1])), n(b[0] * K), n(y(b[1])), if *dashed { " [] 0 d" } else { "" });
                     }
                     Prim::Image { x, y: top, w, h, path, uv } => {
-                        let key = (path.clone(), uv.map(|v| (v * 10000.0).round() as u32));
-                        let i = images.iter().position(|k| *k == key).unwrap_or_else(|| {
-                            images.push(key);
-                            images.len() - 1
-                        });
+                        let i = image_index(&mut images, path, uv);
                         c += &format!("q {} 0 0 {} {} {} cm /Im{} Do Q\n", n(w * K), n(h * K), n(x * K), n(y(top + h)), i + 1);
+                    }
+                    Prim::Rounded { x, y: top, w, h, r, fill } => {
+                        let path = rounded_path(*x, *top, *w, *h, r, page.h);
+                        match fill {
+                            Fill::Colour(colour) => c += &format!("{} rg {path} f\n", rgb(colour)),
+                            Fill::Outline(width, colour) => c += &format!("{} w {} RG {path} S\n", n(width * K), rgb(colour)),
+                            Fill::Picture(p, uv) => {
+                                let i = image_index(&mut images, p, uv);
+                                // Cut to the rounded shape.
+                                c += &format!("q {path} W n {} 0 0 {} {} {} cm /Im{} Do Q\n", n(w * K), n(h * K), n(x * K), n(y(top + h)), i + 1);
+                            }
+                        }
                     }
                     Prim::Text { x, y: base, size, bold, colour, text, angle } => {
                         // One copy of each typeface, however many cards use it.
@@ -208,6 +216,44 @@ pub fn write(pages: &[Page]) -> Result<Vec<u8>, String> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R /Info << /Producer (Disc Harbor) /Title (MiniDisc J-cards) >> >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     Ok(out)
+}
+
+/// The number of a picture (the part `uv` of it) in the document, added if new.
+fn image_index(images: &mut Vec<(PathBuf, [u32; 4])>, path: &std::path::Path, uv: &[f32; 4]) -> usize {
+    let key = (path.to_path_buf(), uv.map(|v| (v * 10000.0).round() as u32));
+    images.iter().position(|k| *k == key).unwrap_or_else(|| {
+        images.push(key);
+        images.len() - 1
+    })
+}
+
+/// The outline of a box with rounded corners (radii: top-left, top-right,
+/// bottom-right, bottom-left), as PDF path operators. Measured in mm from
+/// the top of a page `page_h` tall.
+fn rounded_path(x: f32, top: f32, w: f32, h: f32, r: &[f32; 4], page_h: f32) -> String {
+    // How far along a corner's straight edges a curve's handles go, for a
+    // quarter circle.
+    const ARC: f32 = 0.552_284_8;
+    let p = |px: f32, py: f32| format!("{} {}", n(px * K), n((page_h - py) * K));
+    let r = r.map(|v| v.clamp(0.0, w.min(h) / 2.0));
+    let (l, t, rt, b) = (x, top, x + w, top + h);
+    let mut s = format!("{} m ", p(l + r[0], t));
+    // Each corner: a straight edge to the curve's start, then the curve.
+    let corners = [
+        ((rt - r[1], t), (rt, t), (rt, t + r[1])),
+        ((rt, b - r[2]), (rt, b), (rt - r[2], b)),
+        ((l + r[3], b), (l, b), (l, b - r[3])),
+        ((l, t + r[0]), (l, t), (l + r[0], t)),
+    ];
+    for (start, corner, end) in corners {
+        s += &format!("{} l ", p(start.0, start.1));
+        if start != end {
+            let c1 = (start.0 + (corner.0 - start.0) * ARC, start.1 + (corner.1 - start.1) * ARC);
+            let c2 = (end.0 + (corner.0 - end.0) * ARC, end.1 + (corner.1 - end.1) * ARC);
+            s += &format!("{} {} {} c ", p(c1.0, c1.1), p(c2.0, c2.1), p(end.0, end.1));
+        }
+    }
+    s + "h"
 }
 
 fn rgb(c: &[u8; 3]) -> String {
