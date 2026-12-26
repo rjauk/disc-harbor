@@ -16,6 +16,7 @@ mod himd;
 mod himd_write;
 mod icon;
 mod install;
+mod jcard;
 mod lineup;
 mod library;
 mod lookup;

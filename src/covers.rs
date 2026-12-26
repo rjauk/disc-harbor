@@ -94,7 +94,7 @@ pub fn cover_source(track: &Path) -> Option<Source> {
     embedded_picture(track).map(|_| Source::Embedded(track.to_path_buf()))
 }
 
-fn read_source(s: &Source) -> Option<Vec<u8>> {
+pub fn read_source(s: &Source) -> Option<Vec<u8>> {
     match s {
         Source::File(p) => std::fs::read(p).ok(),
         Source::Embedded(p) => embedded_picture(p),

@@ -28,6 +28,7 @@ mod binui;
 mod installui;
 mod updateui;
 mod albumname;
+mod jcardui;
 
 // Palette (original design).
 /// Where people can support the project.
@@ -305,6 +306,7 @@ pub struct App {
     install: installui::InstallUi,
     update: updateui::UpdateUi,
     namer: albumname::AlbumNamer,
+    jcard: jcardui::JCardUi,
     focus_dialog: bool,
     dragging: bool,
     show_usb: bool,
@@ -409,6 +411,7 @@ impl App {
             install: Default::default(),
             update: Default::default(),
             namer: Default::default(),
+            jcard: Default::default(),
             show_settings: false,
             focus_dialog: false,
             dragging: false,
@@ -515,6 +518,7 @@ impl App {
             app.select_dev(id);
             app.lib_sel.extend([3, 4]);
             app.show_sp_help = std::env::var_os("DISC_HARBOR_PREVIEW_SPHELP").is_some();
+            app.jcard.preview_pending = std::env::var("DISC_HARBOR_PREVIEW_JCARD").ok();
             if std::env::var("DISC_HARBOR_PREVIEW_HIMD").is_ok_and(|v| v == "mp3") {
                 app.himd_mode = crate::himd_write::HimdMode::Mp3;
             }
@@ -538,6 +542,8 @@ impl App {
             }
             // "Name from album", filled in, once the demo disc is read.
             app.namer.preview_pending = std::env::var_os("DISC_HARBOR_PREVIEW_NAMER").is_some();
+            // "J-card..." (or its print sheet), once the demo disc is read.
+            app.jcard.preview_pending = std::env::var("DISC_HARBOR_PREVIEW_JCARD").ok();
             app.dev.disc_sel.insert(1);
             if std::env::var_os("DISC_HARBOR_PREVIEW_COVERS").is_some() {
                 // Preview of the Cover Art view (not saved).
@@ -3582,6 +3588,7 @@ impl App {
             {
                 self.confirm = Some(Confirm::EraseDisc);
             }
+            self.jcard_button(ui, !disc.tracks.is_empty());
             ui.separator();
             if ui.button("Make an SP disc...").on_hover_text("How to record SP, LP2 or LP4 for any MiniDisc player").clicked() {
                 self.show_sp_help = true;
@@ -4043,6 +4050,7 @@ impl App {
                     self.cmd(Cmd::SaveToPc(sel[0], dir));
                 }
             }
+            self.jcard_button(ui, n > 0);
             if ui.add_enabled(!busy && n > 0, egui::Button::new(RichText::new("Erase disc").color(RED))).clicked() {
                 self.confirm = Some(Confirm::EraseDisc);
             }
@@ -4583,6 +4591,7 @@ impl App {
             self.show_settings = open;
         }
         self.install_window(ctx);
+        self.jcard_window(ctx);
         self.poll_self_update(ctx);
         self.update_window(ctx);
 

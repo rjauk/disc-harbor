@@ -41,6 +41,10 @@ sha1 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 lofty = "0.26"
 rusty-chromaprint = "0.3"
+# J-cards: measuring the typeface and packing the PDF (both already used by
+# the libraries above, so nothing new is downloaded or licensed).
+skrifa = "0.49"
+flate2 = "1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Web lookups use Windows' own secure connections (no extra C code to build).
