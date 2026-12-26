@@ -7,6 +7,7 @@
   - **Disc labels** to stick on the disc: a 70 × 65 mm main label with a cut-out for the shutter, and matching labels for the shutter and the recess below it. The picture carries on across all three.
   - **Filled in for you** from the disc: the album and artist, the track list with times and groups, the cover (from your music, or from the Cover Art Archive at up to 1200 pixels) and colours to match it. Every part can be switched off or changed, and each disc's design is kept.
   - **Print several at once**: labels for many discs share an A4 or US Letter page, with cut lines and fold marks, printed from your PDF viewer or saved as a PDF. J-cards and disc labels have a sheet each, as they go on different paper.
+- **The Mac version is back.** GitHub has Macs to build on again, so there's a Mac download (`.dmg`, Apple silicon and Intel, macOS 11 or newer) for the first time since 0.1.2. LP2/LP4 on a Mac needs the free atracdenc encoder installed (see the Read me in the download).
 - **User guide.** There's now a full [user guide on the wiki](https://github.com/rjauk/disc-harbor/wiki), with a page for each part of Disc Harbor.
 - **"Recycle Bin" everywhere.** What Clean up library and deleting tracks set aside is now called Disc Harbor's Recycle Bin throughout, with **Empty Recycle Bin** to delete it for good.
 
@@ -52,9 +53,10 @@ Known issue (fixed in 0.1.5): on Linux, the Hi-MD disc was usually opened read-o
 |---|---|---|
 | Windows 10 / 11 | `DiscHarbor-…-windows-x64.zip` | Unzip, double-click **Disc Harbor.exe**, then **Install on this computer** (top right). |
 | Linux (x86_64) | `disc-harbor-…-linux-x86_64.tar.gz` | Unpack it and run **./install.sh** in the folder. |
+| Mac (macOS 11+, Apple silicon or Intel) | `DiscHarbor-…-macos.dmg` | Open it and drag **Disc Harbor** to Applications; the first time, right-click it and choose **Open**. |
 
 Each download has a **Read me** with the details. `SHA256SUMS.txt` lets you check a download arrived intact.
 
-LP2/LP4 is included on Windows and Linux. SP works everywhere. Hi-MD discs can be viewed and written to on Windows and Linux by Disc Harbor's Hi-MD writer (`disc-harbor-himd`), a small separate program in every download with its own licence, GPL-2.0-only (see [LICENSES.md](https://github.com/rjauk/disc-harbor/blob/main/LICENSES.md)). Hi-MD writing is new: try it first with a disc whose music you have elsewhere.
+LP2/LP4 is included on Windows and Linux (on a Mac, install atracdenc). SP works everywhere. Hi-MD discs can be viewed and written to on Windows and Linux (on a Mac: viewed, and "MP3 as is" written) by Disc Harbor's Hi-MD writer (`disc-harbor-himd`), a small separate program in every download with its own licence, GPL-2.0-only (see [LICENSES.md](https://github.com/rjauk/disc-harbor/blob/main/LICENSES.md)). Hi-MD writing is new: try it first with a disc whose music you have elsewhere.
 
 `atracdenc-0.2.3-source.tar.xz` is the source code of the atracdenc encoder carried in the Windows and Linux downloads (LGPL-2.1).

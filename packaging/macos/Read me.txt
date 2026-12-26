@@ -24,10 +24,12 @@ SP needs nothing extra.
 
 What works on a Mac
 -------------------
-Everything except the Windows-only parts: recording another app's sound
-(record from a line-in or USB deck instead), the USB driver set-up (not
-needed on a Mac) and writing to Hi-MD discs (viewing them works when the
-disc shows up as a drive).
+Everything except the Windows-only parts: ripping CDs, recording another
+app's sound (record from a line-in or USB deck instead), the USB driver
+set-up (not needed on a Mac) and writing PCM or ATRAC to Hi-MD discs
+(viewing them, and writing MP3 files as they are, works when the disc
+shows up as a drive). "Update now" is Windows and Linux only: on a Mac,
+download the new version from the release page.
 
 Your settings and the saved list of your music are kept in
 ~/Library/Application Support/DiscHarbor.

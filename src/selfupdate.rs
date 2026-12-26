@@ -15,8 +15,9 @@ use serde_json::Value;
 
 const TAG_URL: &str = "https://api.github.com/repos/rjauk/disc-harbor/releases/tags/v";
 
-/// Can this copy update itself? (Windows and Linux on x86-64; the Mac
-/// version is paused, and a copy being built shouldn't replace itself.)
+/// Can this copy update itself? (Windows and Linux on x86-64; a Mac copy
+/// is updated from the download page, and a copy being built shouldn't
+/// replace itself.)
 pub fn supported() -> bool {
     let os = cfg!(any(target_os = "windows", target_os = "linux")) && cfg!(target_arch = "x86_64");
     os && std::env::current_exe().is_ok_and(|p| !crate::install::is_build_copy(&p))

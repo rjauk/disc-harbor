@@ -2,7 +2,7 @@
 
 # Disc Harbor user guide
 
-Disc Harbor is a free music manager for MiniDisc recorders. It sends your music to a MiniDisc over USB, names discs from MusicBrainz, prints labels for them, rips CDs, records records and tapes, and tidies your music library. It runs on **Windows** and **Linux** (the Mac version is paused for now).
+Disc Harbor is a free music manager for MiniDisc recorders. It sends your music to a MiniDisc over USB, names discs from MusicBrainz, prints labels for them, rips CDs, records records and tapes, and tidies your music library. It runs on **Windows**, **Linux** and **Mac**.
 
 ![Disc Harbor: My Music on the left, the send column in the middle, the recorder's disc on the right](images/main.png)
 
