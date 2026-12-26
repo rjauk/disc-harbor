@@ -1,6 +1,18 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.5
+## What's new in 0.1.6
+
+- **Label maker.** A new **Label maker...** button on the recorder's tab makes printed labels for the disc in the recorder, so a mix you made yourself gets a label like a shop-bought album:
+  - **J-cards** for the MiniDisc case: the cover on the front, "Artist - Album" on the spine and the track list on fold-out panels, in four common styles (standard, one or two fold-outs, front only).
+  - **Disc labels** to stick on the disc: a 70 × 65 mm main label with a cut-out for the shutter, and matching labels for the shutter and the recess below it. The picture carries on across all three.
+  - **Filled in for you** from the disc: the album and artist, the track list with times and groups, the cover (from your music, or from the Cover Art Archive at up to 1200 pixels) and colours to match it. Every part can be switched off or changed, and each disc's design is kept.
+  - **Print several at once**: labels for many discs share an A4 or US Letter page, with cut lines and fold marks, printed from your PDF viewer or saved as a PDF. J-cards and disc labels have a sheet each, as they go on different paper.
+- **User guide.** There's now a full [user guide on the wiki](https://github.com/rjauk/disc-harbor/wiki), with a page for each part of Disc Harbor.
+- **"Recycle Bin" everywhere.** What Clean up library and deleting tracks set aside is now called Disc Harbor's Recycle Bin throughout, with **Empty Recycle Bin** to delete it for good.
+
+Updating from 0.1.5: press **Update now** when Disc Harbor says 0.1.6 is out (Windows and Linux).
+
+## What was new in 0.1.5
 
 - **Update now.** When a newer version is out, the update window has an **Update now** button (Windows and Linux). Disc Harbor downloads the new version, checks it arrived intact, puts it in place of the old one and starts again; your music and settings are kept. It only runs while nothing is happening: if music is being sent, a recording or CD rip is under way, or files are being changed, it says what it's waiting for. This works from 0.1.5 onwards, so this time please download 0.1.5 by hand.
 - **Hi-MD writing on Linux.** Disc Harbor can now write to Hi-MD discs on Linux (PCM, MP3 as is, and ATRAC3plus/LP2/LP4 with the encoder). Linux usually opens the disc read-only, so the first time it asks for your password to make it writable. Run **./install.sh** from the new download so the recorder rules are brought up to date.

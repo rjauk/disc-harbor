@@ -1,6 +1,6 @@
 [package]
 name = "disc-harbor-himd"
-version = "0.1.5"
+version = "0.1.6"
 # Ported from himd-js (GPL-2.0-only), so this program is GPL-2.0-only too.
 # It is a separate program from Disc Harbor (GPL-3.0-or-later), which runs it
 # and talks to it only through job and result files. See ../LICENSES.md.

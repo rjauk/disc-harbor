@@ -34,6 +34,7 @@ At the end of each batch, Disc Harbor asks the recorder to confirm the disc ("Fi
 
 - **Rename disc** and **Rename...** (right-click a track): change the disc's or a track's title.
 - **Erase disc**: erase every track and the title. Other files stored on the disc are kept. This can't be undone.
+- **Label maker...**: print a J-card for the case and stick-on labels for the disc (see [Label maker](Label-maker)).
 - **Make an SP disc...**: how to switch a recorder and disc back to standard MD format for SP, LP2 and LP4 (see [Sending music](Sending-music-to-a-MiniDisc#making-a-disc-that-plays-in-any-minidisc-player)).
 - **Look for a Net MD recorder**: for a standard disc, once the recorder has switched to Net MD mode.
 - **Open drive**: show the disc's drive in the file browser.

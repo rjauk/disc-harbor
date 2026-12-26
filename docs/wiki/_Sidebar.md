@@ -9,6 +9,7 @@
 - [Sending music](Sending-music-to-a-MiniDisc)
 - [Managing the disc](Managing-the-disc)
 - [Name from album](Name-from-album)
+- [Label maker](Label-maker)
 - [Hi-MD discs](Hi-MD-discs)
 
 **Your music**

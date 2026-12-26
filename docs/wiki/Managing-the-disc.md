@@ -16,6 +16,7 @@ Click a track to select it; **Shift-click** and **Ctrl-click** select several.
 |---|---|
 | **Rename** | Rename the selected track. Shortcuts: **F2**, or double-click the track. |
 | **Name from album...** | Name a disc of untitled tracks from MusicBrainz. See [Name from album](Name-from-album). |
+| **Label maker...** | Print a J-card for the case and stick-on labels for the disc, filled in from it. See [Label maker](Label-maker). |
 | **Move up** / **Move down** | Move the selected tracks up or down the disc. |
 | **Delete** | Delete the selected tracks from the disc (shortcut: **Del**). |
 | **Make group** | Put the selected tracks (next to each other) into a named group, such as an album or a side. |

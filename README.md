@@ -40,6 +40,7 @@ Get the file for your computer from the **[latest release](https://github.com/rj
 
 - **Send music to a MiniDisc** over USB (Net MD), in SP, LP2 or LP4, from MP3, FLAC, AAC/M4A, ALAC, Ogg Vorbis and WAV (and ATRAC files as they are). Rename, move, group and delete tracks, and name the disc. **Gapless albums** (off unless you switch it on) lets live albums, DJ mixes and classical play straight through, with no gap or click.
 - **Name a disc from its album.** Got a disc of untitled tracks? Type the album, and Disc Harbor finds it on MusicBrainz, compares the editions with the disc's track lengths, picks the best fit (even when a song was split in two or tracks are missing), and lets you check the names before writing them.
+- **Label maker**: print a J-card for the case (cover, spine and track list, in four common styles) and stick-on labels for the disc itself (a main label with matching shutter and recess labels), all filled in from the disc, with the cover found for you. Every part can be changed; labels for several discs share an A4 or Letter page, printed or saved as a PDF.
 - **My Music**: browse your music by artist, album, cover art or as one list. Play it first, then drag it onto the disc.
 - **Rip CDs** to FLAC or WAV, named from MusicBrainz, with covers (Windows for now).
 - **Record records and tapes** from a line-in or USB deck (or, on Windows, another app's sound), cut into tracks at the gaps (or to the album's track lengths), and named, even by their sound (AcoustID).

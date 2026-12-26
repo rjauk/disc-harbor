@@ -127,7 +127,8 @@ impl JCardUi {
 
 /// A picture as made up for the screenshot preview (a disc on a gradient).
 fn preview_cover() -> Vec<u8> {
-    let s = 400u32;
+    // Big enough not to set off the "may print soft" note.
+    let s = 900u32;
     let img = image::RgbImage::from_fn(s, s, |x, y| {
         let (fx, fy) = (x as f32 / s as f32, y as f32 / s as f32);
         let d = ((fx - 0.5).powi(2) + (fy - 0.55).powi(2)).sqrt();
