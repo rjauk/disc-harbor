@@ -299,6 +299,8 @@ impl App {
                     let s = self.jcard.sheet.get_or_insert_with(Sheet::default);
                     s.entries = vec![Entry { card, copies: 2 }, Entry { card: other, copies: 3 }];
                     self.jcard.sheet_open = true;
+                } else if what == "tracks" {
+                    self.jcard.part = Part::Tracks;
                 }
             }
         }
@@ -497,22 +499,27 @@ impl App {
                     }
                 });
                 let groups = c.groups;
-                egui::Grid::new("jcard-tracks").num_columns(4).spacing([6.0, 4.0]).striped(true).show(ui, |ui| {
-                    for (i, t) in c.tracks.iter_mut().enumerate() {
-                        if groups && !t.group.trim().is_empty() {
-                            ui.label("");
-                            ui.label(RichText::new("Group").size(11.0).color(DIM));
-                            ui.add(egui::TextEdit::singleline(&mut t.group).desired_width(240.0));
-                            ui.label("");
-                            ui.end_row();
-                        }
-                        ui.checkbox(&mut t.on, "");
-                        ui.label(RichText::new(format!("{:02}", i + 1)).color(DIM));
-                        ui.add(egui::TextEdit::singleline(&mut t.title).desired_width(240.0));
-                        ui.add(egui::TextEdit::singleline(&mut t.time).desired_width(46.0));
-                        ui.end_row();
+                // Each row is laid out by hand so the name box takes all the
+                // width the time box leaves (a grid squeezed it to a few letters).
+                let h = ui.spacing().interact_size.y;
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for (i, t) in c.tracks.iter_mut().enumerate() {
+                    if groups && !t.group.trim().is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.add_sized([52.0, h], egui::Label::new(RichText::new("Group").size(11.0).color(DIM)));
+                            let w = (ui.available_width() - 66.0).max(120.0);
+                            ui.add(egui::TextEdit::singleline(&mut t.group).desired_width(w));
+                        });
                     }
-                });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.checkbox(&mut t.on, "");
+                        ui.add_sized([20.0, h], egui::Label::new(RichText::new(format!("{:02}", i + 1)).color(DIM)));
+                        let w = (ui.available_width() - 66.0).max(120.0);
+                        ui.add(egui::TextEdit::singleline(&mut t.title).hint_text("Track name").desired_width(w));
+                        ui.add(egui::TextEdit::singleline(&mut t.time).hint_text("0:00").desired_width(52.0));
+                    });
+                }
                 ui.add_space(8.0);
                 ui.label("Notes (after the list)");
                 ui.add(egui::TextEdit::multiline(&mut c.notes).desired_rows(3).desired_width(360.0).hint_text("Recorded from..., a dedication, anything"));
