@@ -127,7 +127,7 @@ target/release/disc-harbor
 - **Linux** also needs a C compiler, `pkg-config` and the ALSA headers (Debian/Ubuntu: `sudo apt install build-essential pkg-config libasound2-dev`).
 - **Windows**: the program's icon is added when building with the GNU toolchain (`stable-x86_64-pc-windows-gnu`).
 - `cargo build` makes two programs: `disc-harbor` and its Hi-MD writer `disc-harbor-himd` (from [`himd-writer/`](himd-writer), GPL-2.0-only, [why](LICENSES.md)). Keep them in the same folder.
-- `cargo test` runs the tests. The scripts in [`packaging/`](packaging) make the downloads (see [DISTRIBUTING.md](packaging/DISTRIBUTING.md)), and GitHub Actions builds the Windows and Linux versions on every change (the Mac build is paused).
+- `cargo test` runs the tests. The scripts in [`packaging/`](packaging) make the downloads (see [DISTRIBUTING.md](packaging/DISTRIBUTING.md)), and GitHub Actions builds the Windows, Linux and Mac versions on every change.
 - Want to change something? Fork the project and send a pull request: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence

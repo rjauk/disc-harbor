@@ -1,15 +1,15 @@
-# Giving out Disc Harbor: Windows, Linux (and Mac)
+# Giving out Disc Harbor: Windows, Linux and Mac
 
 Disc Harbor is built for each system on that system. This computer can
 build the Windows version (double-click **packaging/Make package.cmd**). The
-Windows and Linux versions are built by **GitHub Actions**, GitHub's free
-build service, every time you upload a change and, when you mark a new
+Windows, Linux and Mac versions are built by **GitHub Actions**, GitHub's
+free build service, every time you upload a change and, when you mark a new
 version, it makes a download page with the files.
 
-> The Mac build is **paused for now**: GitHub kept having no Mac free to
-> build on, which held up whole releases. It only runs when started by hand
-> (Actions › *Build and release* › *Run workflow*, tick **macos**), and
-> releases don't wait for it.
+> GitHub has at times had no Mac free to build on. So a release only needs
+> the Windows and Linux builds to succeed: the Mac download is attached when
+> its build worked, and left out (with a warning on the build page) when it
+> didn't, instead of holding up the release.
 
 ## One-time set-up
 
@@ -25,9 +25,9 @@ version, it makes a download page with the files.
    programs, the screenshots, and `.cargo/config.toml` (it holds this
    computer's Windows user name).
 4. On github.com, open the project's **Actions** tab: a build named
-   *Build and release* starts with each upload. A green tick means Windows
-   and Linux built; the packages are under the run's **Artifacts** for a
-   week, handy for trying a Linux build before releasing it.
+   *Build and release* starts with each upload. A green tick means all
+   three systems built; the packages are under the run's **Artifacts** for
+   a week, handy for trying a Mac or Linux build before releasing it.
 
 ### Or: let the assistant do the uploading (no GitHub Desktop needed)
 
@@ -73,7 +73,7 @@ the saved changes (and version tags). It then opens the builds page.
 |---|---|
 | `DiscHarbor-0.2.0-windows-x64.zip` | Windows 10 and 11 |
 | `disc-harbor-0.2.0-linux-x86_64.tar.gz` | 64-bit Linux (Ubuntu 22.04 or newer, and similar) |
-| `DiscHarbor-0.2.0-macos.dmg` | macOS 11 or newer, Apple silicon and Intel (paused, see above) |
+| `DiscHarbor-0.2.0-macos.dmg` | macOS 11 or newer, Apple silicon and Intel (when GitHub had a Mac free, see above) |
 
 ## Warnings people will see (and how to remove them later)
 
