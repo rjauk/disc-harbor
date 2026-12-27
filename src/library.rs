@@ -270,6 +270,9 @@ pub struct Settings {
     /// The log at the bottom shown in full (else one summary line). None:
     /// not chosen yet, so it's open on a tall window and folded on a short one.
     pub log_open: Option<bool>,
+    /// What the activity log file records: 0 errors, 1 and warnings,
+    /// 2 and what happens (usual), 3 everything (see `activity::Level`).
+    pub log_level: u8,
     /// "Install on this computer" was answered with "Don't ask again".
     pub install_dismissed: bool,
     /// Send tracks that follow on in an album so the music runs on without a gap.
@@ -313,6 +316,7 @@ impl Default for Settings {
             hide_compilations: false,
             compilation_songs: false,
             log_open: None,
+            log_level: 2,
             install_dismissed: false,
             gapless: false,
             update_check: true,

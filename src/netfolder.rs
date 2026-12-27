@@ -113,8 +113,18 @@ pub fn connect(address: &str, user: &str, password: &str) -> Result<(String, Pat
         readable(p).map_err(|e| format!("Couldn't open {} ({e})", p.display()))?;
         return Ok((tidy, p.clone()));
     }
-    let path = sys::connect(&a, user.trim(), password)?;
-    Ok((tidy, path))
+    crate::activity::info("Network folder", format!("Connecting to {tidy}{}", if user.trim().is_empty() { "" } else { " (with a user name and password)" }));
+    let timer = crate::activity::Timer::start();
+    match sys::connect(&a, user.trim(), password) {
+        Ok(path) => {
+            crate::activity::info("Network folder", format!("Connected to {tidy} as {} ({})", path.display(), timer.took()));
+            Ok((tidy, path))
+        }
+        Err(e) => {
+            crate::activity::warn("Network folder", format!("Couldn't connect to {tidy} ({}): {e}", timer.took()));
+            Err(e)
+        }
+    }
 }
 
 /// Connect again the network folders that aren't there (after a restart),
@@ -127,7 +137,11 @@ pub fn reconnect_all(list: &[crate::library::NetFolder]) {
         }
         if let Ok(a) = parse(&n.address) {
             if !matches!(a, Address::Local(_)) {
-                let _ = sys::connect(&a, "", "");
+                crate::activity::info("Network folder", format!("{} isn't there: connecting to {} again", n.path.display(), n.address));
+                match sys::connect(&a, "", "") {
+                    Ok(p) => crate::activity::info("Network folder", format!("Connected again as {}", p.display())),
+                    Err(e) => crate::activity::warn("Network folder", format!("Couldn't connect again: {e}")),
+                }
             }
         }
     }

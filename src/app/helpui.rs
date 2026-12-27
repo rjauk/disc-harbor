@@ -205,20 +205,27 @@ impl App {
         heading(ui, "Where to look when something goes wrong", false);
         for s in [
             "The log at the bottom of the window: recorders connecting, and errors (in red).",
+            "The activity log: a file recording each step Disc Harbor takes (reading music, converting, writing to discs), kept even after the app is closed. When something hangs or fails, attach it to your report. For the most detail, set it to \"Everything\" in Settings › App and updates, then try again.",
             "crash.log: if Disc Harbor ever crashes, it writes what happened to crash.log in its settings folder.",
             "Clean up library › Open the clean-up logs: what each clean-up changed.",
         ] {
             numbered(ui, "•", s);
         }
-        if let Some(dir) = crate::himd_write::safety_dir() {
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            if let Some(dir) = crate::activity::dir() {
+                if ui.button("Open the activity log").clicked() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    crate::himd::open_in_file_browser(&dir);
+                }
+            }
+            if let Some(dir) = crate::himd_write::safety_dir() {
                 if ui.button("Open the Hi-MD log and backups").clicked() {
                     let _ = std::fs::create_dir_all(&dir);
                     crate::himd::open_in_file_browser(&dir);
                 }
-            });
-        }
+            }
+        });
         guide_link(ui, "Troubleshooting and reporting bugs", "Troubleshooting-and-reporting-bugs");
 
         heading(ui, "Support Disc Harbor", false);

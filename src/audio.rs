@@ -335,11 +335,64 @@ pub fn read_meta(path: &Path) -> Option<TrackMeta> {
     Some(meta)
 }
 
+/// Read a whole file, start to end. Music on a network folder (a NAS
+/// opened through the file manager on Linux, say) can fail part-way with
+/// a passing error ("Invalid argument", "Input/output error") or stall for a
+/// while; a plain read from start to finish is what such folders handle
+/// best, and after an error the file is opened again and the read carries
+/// on where it stopped, up to a few times.
+pub fn read_whole(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let timer = crate::activity::Timer::start();
+    let size = std::fs::metadata(path).map(|m| m.len()).ok();
+    let mut data: Vec<u8> = Vec::with_capacity(size.unwrap_or(0).min(1 << 30) as usize);
+    let mut retries = 0;
+    let mut file: Option<File> = None;
+    let mut chunk = vec![0u8; 1 << 20];
+    loop {
+        let f = match &mut file {
+            Some(f) => f,
+            None => {
+                let mut f = File::open(path).map_err(|e| format!("Could not open the file: {e}"))?;
+                if !data.is_empty() {
+                    f.seek(SeekFrom::Start(data.len() as u64)).map_err(|e| format!("Reading the file failed: {e}"))?;
+                }
+                file.insert(f)
+            }
+        };
+        match f.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => data.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                retries += 1;
+                crate::activity::warn("Reading", format!("Reading {} failed at {} of {} bytes: {e} (try {retries} of 4)", path.display(), data.len(), size.map(|s| s.to_string()).unwrap_or("?".into())));
+                if retries >= 4 {
+                    let network = if is_network_path(path) { " The file is in a network folder: check the connection to it, or copy the music to this computer." } else { "" };
+                    return Err(format!("Reading the file failed: {e}.{network}"));
+                }
+                file = None;
+                std::thread::sleep(std::time::Duration::from_millis(500 * retries));
+            }
+        }
+    }
+    crate::activity::debug("Reading", format!("Read {} ({} KB, {})", path.display(), data.len() / 1024, timer.took()));
+    Ok(data)
+}
+
+/// A file in a network folder (as far as can be told from its path).
+pub fn is_network_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.starts_with("\\\\") || s.starts_with("//") || s.contains("/gvfs/")
+}
+
 /// Decode any supported file into 44.1 kHz, 16-bit, stereo samples (interleaved).
+/// The file is read in full first (see `read_whole`).
 pub fn decode_to_cd_pcm(path: &Path) -> Result<Vec<i16>, String> {
     let mut rate = 44100;
     let mut stereo: Vec<f32> = Vec::new();
-    decode_stream(path, &mut |r, s| {
+    let bytes = read_whole(path)?;
+    decode_source(Box::new(std::io::Cursor::new(bytes)), path, &mut |r, s| {
         rate = r;
         stereo.extend_from_slice(s);
         true
@@ -363,7 +416,13 @@ pub fn decode_to_cd_pcm(path: &Path) -> Result<Vec<i16>, String> {
 /// each piece in order and returns false to stop early.
 pub fn decode_stream(path: &Path, sink: &mut dyn FnMut(u32, &[f32]) -> bool) -> Result<(), String> {
     let file = File::open(path).map_err(|e| format!("Could not open the file: {e}"))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    decode_source(Box::new(file), path, sink)
+}
+
+/// The same, from a file already opened (or read into memory). `path` gives
+/// the file type.
+fn decode_source(source: Box<dyn symphonia::core::io::MediaSource>, path: &Path, sink: &mut dyn FnMut(u32, &[f32]) -> bool) -> Result<(), String> {
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension() {
         hint.with_extension(&ext.to_string_lossy());

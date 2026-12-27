@@ -85,6 +85,18 @@ impl JobState {
             _ => 1.0,
         }
     }
+
+    /// For the activity log.
+    fn describe(&self) -> String {
+        match self {
+            JobState::Waiting => "waiting".into(),
+            JobState::Stage(s, f) => format!("{s}, {:.0}%", f * 100.0),
+            JobState::Cancelling(_) => "already cancelling".into(),
+            JobState::Done => "done".into(),
+            JobState::Failed(e) => format!("failed: {e}"),
+            JobState::Cancelled => "cancelled".into(),
+        }
+    }
 }
 
 /// Room kept per Net MD track (SP seconds): tracks take a little more
@@ -399,11 +411,15 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<ScreenshotPlan>) -> Self {
         setup_style(&cc.egui_ctx);
+        let settings = Settings::load();
+        // The activity log (not for screenshots, which are only pictures).
+        if shot.is_none() {
+            crate::activity::init(crate::activity::Level::from_u8(settings.log_level));
+        }
         let cancels = device::Cancels::default();
         // The "Find recorders" tab's worker watches USB for recorders (not
         // in screenshot runs, which must not touch real recorders).
         let scout_chan = shot.is_none().then(|| device::spawn(cc.egui_ctx.clone(), cancels.clone(), device::Role::Scout));
-        let settings = Settings::load();
         let mut app = Self {
             dev: Dev::new(0, DevKind::Scout, "Find recorders".into(), scout_chan),
             others: Vec::new(),
@@ -920,6 +936,12 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
+        // Everything shown at the bottom goes in the activity log too.
+        if err {
+            crate::activity::error(source, &text);
+        } else {
+            crate::activity::info(source, &text);
+        }
         self.log.push(LogEntry { at: chrono::Local::now(), err, source: source.to_string(), text });
         if err {
             self.errors_logged += 1;
@@ -964,6 +986,13 @@ impl App {
         // connected again from their address first.
         let net = self.settings.network.clone();
         let ctx = ctx.clone();
+        crate::activity::info(
+            "My Music",
+            format!("Checking {} music folder(s) and file(s) ({} network folder(s)), {} tracks known", sources.len(), net.len(), cached.len()),
+        );
+        for s in &sources {
+            crate::activity::debug("My Music", format!("Music folder: {}", s.display()));
+        }
         std::thread::spawn(move || {
             crate::netfolder::reconnect_all(&net);
             library::scan(sources, cached, tx, ctx);
@@ -977,6 +1006,7 @@ impl App {
         if !self.scanning {
             return;
         }
+        crate::activity::info("My Music", format!("Checking the music folders was stopped ({} found, {} read so far)", self.scan_progress.0, self.scan_progress.1));
         self.scanning = false;
         self.scan_rx = None;
         self.scan_buf.clear();
@@ -1172,6 +1202,7 @@ impl App {
                         self.scan_progress.0 = found;
                         self.scan_progress.1 = read;
                         if let Some(f) = folder {
+                            crate::activity::debug("My Music", format!("Looking in {f} ({found} found, {read} read)"));
                             self.scan_progress.2 = f;
                         }
                     }
@@ -1370,7 +1401,12 @@ impl App {
                     self.dev.save_progress = None;
                 }
                 Ev::JobStarted(id) => self.set_job(id, JobState::Stage("Starting".into(), 0.0)),
-                Ev::JobStage(id, s) => self.set_job(id, JobState::Stage(s, 0.0)),
+                Ev::JobStage(id, s) => {
+                    if let Some(q) = self.queue.iter().find(|q| q.job.id == id) {
+                        crate::activity::debug("Recording", format!("\"{}\": {s}", q.job.title));
+                    }
+                    self.set_job(id, JobState::Stage(s, 0.0))
+                }
                 Ev::JobProgress(id, f) => {
                     if id > u64::MAX - 10_000 {
                         self.dev.save_progress = Some(f);
@@ -1505,6 +1541,9 @@ impl App {
     /// written stops at the next safe point.
     fn cancel_job(&mut self, id: u64) {
         self.cancels.cancel(id);
+        if let Some(q) = self.queue.iter().find(|q| q.job.id == id) {
+            crate::activity::info("Recording", format!("Cancel asked for \"{}\" (it was: {})", q.job.title, q.state.describe()));
+        }
         if let Some(q) = self.queue.iter_mut().find(|q| q.job.id == id) {
             q.state = match &q.state {
                 JobState::Waiting => JobState::Cancelled,
@@ -1916,7 +1955,25 @@ impl App {
         let encoder = self.settings.encoder_path.clone();
         let ctx = self.ctx.clone();
         let cancels = self.cancels.clone();
+        crate::activity::info(
+            "Hi-MD",
+            format!("Sending {} track(s) to the Hi-MD disc at {} in {}{}", jobs.len(), root.display(), mode.short(), if mode.needs_encoder() { format!(", encoder: {}", crate::encoder::resolve(&encoder).map(|s| s.describe()).unwrap_or_else(|| "none found".into())) } else { String::new() }),
+        );
         std::thread::spawn(move || {
+            // However this ends (even by something going badly wrong), the
+            // recorder is marked free again, so Disconnect works.
+            struct IdleAtEnd(std::sync::mpsc::Sender<Ev>, egui::Context);
+            impl Drop for IdleAtEnd {
+                fn drop(&mut self) {
+                    if std::thread::panicking() {
+                        crate::activity::error("Hi-MD", "Sending to the Hi-MD disc stopped unexpectedly (see crash.log)");
+                        let _ = self.0.send(Ev::Error("Sending to the Hi-MD disc stopped unexpectedly. The activity log has the details.".into()));
+                    }
+                    let _ = self.0.send(Ev::Idle);
+                    self.1.request_repaint();
+                }
+            }
+            let _idle = IdleAtEnd(tx.clone(), ctx.clone());
             let send = |e: Ev| {
                 let _ = tx.send(e);
                 ctx.request_repaint();
@@ -1944,15 +2001,60 @@ impl App {
                 for j in &group {
                     send(Ev::JobStarted(j.0));
                 }
-                let result = if group.len() == 1 {
-                    let (_, path, title, artist, album) = &group[0];
-                    send(Ev::JobStage(first, format!("Converting to {}", mode.short())));
-                    hw::prepare(path, mode, title, artist, album, &encoder).map(|p| vec![p])
-                } else {
-                    send(Ev::JobStage(first, format!("Encoding {} tracks in {} as one (gapless)", group.len(), mode.short())));
-                    let tracks: Vec<_> = group.iter().map(|(_, p, t, ar, al)| (p.clone(), t.clone(), ar.clone(), al.clone())).collect();
-                    let n = tracks.len() as f32;
-                    hw::prepare_album(&tracks, mode, &encoder, &mut |i| send(Ev::JobProgress(first, i as f32 / n)))
+                // Converting happens on a thread of its own, so a cancel takes
+                // effect at once: the encoder is stopped and anything it still
+                // produces is thrown away.
+                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let (done_tx, done_rx) = std::sync::mpsc::channel();
+                {
+                    let (group, encoder, stop, tx, ctx) = (group.clone(), encoder.clone(), stop.clone(), tx.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let send = |e: Ev| {
+                            let _ = tx.send(e);
+                            ctx.request_repaint();
+                        };
+                        let r = crate::encoder::stoppable(stop, || {
+                            if group.len() == 1 {
+                                let (_, path, title, artist, album) = &group[0];
+                                send(Ev::JobStage(first, format!("Converting to {}", mode.short())));
+                                hw::prepare(path, mode, title, artist, album, &encoder, &mut |s| send(Ev::JobStage(first, s.to_string())))
+                                    .map(|p| vec![p])
+                            } else {
+                                send(Ev::JobStage(first, format!("Encoding {} tracks in {} as one (gapless)", group.len(), mode.short())));
+                                let tracks: Vec<_> = group.iter().map(|(_, p, t, ar, al)| (p.clone(), t.clone(), ar.clone(), al.clone())).collect();
+                                let n = tracks.len() as f32;
+                                hw::prepare_album(&tracks, mode, &encoder, &mut |i| send(Ev::JobProgress(first, i as f32 / n)))
+                            }
+                        });
+                        // Nobody's waiting any more (cancelled): tidy up.
+                        if let Err(std::sync::mpsc::SendError(Ok(ps))) = done_tx.send(r) {
+                            for p in ps {
+                                let _ = std::fs::remove_file(&p.data_file);
+                            }
+                        }
+                    });
+                }
+                let timer = crate::activity::Timer::start();
+                let mut said_slow = false;
+                let result = loop {
+                    match done_rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                        Ok(r) => break r,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            if group.iter().all(|j| cancels.is(j.0)) {
+                                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                                crate::activity::info("Hi-MD", format!("Conversion cancelled after {}", timer.took().trim_start_matches("took ")));
+                                break Err(device::CANCELLED.to_string());
+                            }
+                            if !said_slow && timer.elapsed() > std::time::Duration::from_secs(60) {
+                                said_slow = true;
+                                crate::activity::warn("Hi-MD", "Converting has taken over a minute so far");
+                            }
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            crate::activity::error("Hi-MD", "Converting stopped unexpectedly (see crash.log)");
+                            break Err("Converting stopped unexpectedly".to_string());
+                        }
+                    }
                 };
                 match result {
                     Ok(ps) => {
@@ -2018,7 +2120,7 @@ impl App {
                     let _ = std::fs::remove_file(&p.data_file);
                 }
             }
-            send(Ev::Idle);
+            crate::activity::info("Hi-MD", "Finished sending to the Hi-MD disc");
         });
     }
 

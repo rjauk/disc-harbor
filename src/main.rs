@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Disc Harbor: a modern music manager for MiniDisc (Net MD) recorders.
 
+mod activity;
 mod app;
 mod asf;
 mod audio;
@@ -165,6 +166,7 @@ fn log_crashes() {
                 std::env::consts::OS,
                 chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             );
+            activity::crash(format!("Disc Harbor hit a problem it couldn't handle: {info} (details in crash.log)"));
             let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {

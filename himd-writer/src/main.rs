@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use write::{BatchError, Prepared};
 
 /// What Disc Harbor asks for.
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug)]
 #[serde(rename_all = "snake_case")]
 enum Action {
     Write,
@@ -153,6 +153,20 @@ fn make_writable(root: &std::path::Path) -> Option<Outcome> {
 fn run(job: Job) -> Outcome {
     if let Some(dir) = job.safety_dir.clone() {
         write::set_safety_dir(dir);
+    }
+    // Every job is noted, so the log shows how far the writer got.
+    if !matches!(job.action, Action::NeedsFinishing) {
+        #[cfg(target_os = "linux")]
+        let who = if unsafe { libc::geteuid() } == 0 { ", as root" } else { "" };
+        #[cfg(not(target_os = "linux"))]
+        let who = "";
+        write::log(&format!(
+            "writer {} started: {:?} of {} track(s) on {}{who}",
+            env!("CARGO_PKG_VERSION"),
+            job.action,
+            job.tracks.len(),
+            job.root.display()
+        ));
     }
     #[cfg(target_os = "linux")]
     if !matches!(job.action, Action::NeedsFinishing) {

@@ -106,7 +106,7 @@ Found a bug or have an idea? Open an issue on GitHub. You need a free GitHub acc
 
 1. Check the **[existing issues](https://github.com/rjauk/disc-harbor/issues)** first: if someone has reported it already, add a 👍 or a comment to theirs.
 2. Otherwise choose **[New issue](https://github.com/rjauk/disc-harbor/issues/new/choose)** and pick:
-   - **Something isn't working**, for bugs. Say what you did, what you expected and what happened, your computer and recorder, and paste the **Log** (the panel at the bottom of the window has a **Copy** button). Screenshots help.
+   - **Something isn't working**, for bugs. Say what you did, what you expected and what happened, your computer and recorder, and paste the **Log** (the panel at the bottom of the window has a **Copy** button). If something hung or failed, attach the activity log too (**Help › Problems and support › Open the activity log**). Screenshots help.
    - **An idea or feature request**, for anything Disc Harbor could do or do better.
 
 Please don't include private details (e-mail addresses, keys). As above, Disc Harbor comes with no support, so there's no promise of a reply, but every report is read.

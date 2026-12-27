@@ -10,6 +10,7 @@
 //! This side turns music into the disc's audio formats (decoding, and the
 //! atracdenc encoder for ATRAC), and hands the writer the finished audio.
 
+use crate::activity;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -136,21 +137,43 @@ pub struct Prepared {
     pub data_file: PathBuf,
 }
 
-/// Turn a music file into audio for the disc.
-pub fn prepare(path: &Path, mode: HimdMode, title: &str, artist: &str, album: &str, encoder: &str) -> Result<Prepared, String> {
+const LOG: &str = "Hi-MD";
+
+/// Turn a music file into audio for the disc. `step` is told what's
+/// happening ("Reading the music file", "Encoding to LP4").
+pub fn prepare(path: &Path, mode: HimdMode, title: &str, artist: &str, album: &str, encoder: &str, step: &mut dyn FnMut(&str)) -> Result<Prepared, String> {
+    let r = prepare_inner(path, mode, title, artist, album, encoder, step);
+    if let Err(e) = &r {
+        activity::error(LOG, format!("Couldn't prepare \"{title}\" ({}): {e}", path.display()));
+    }
+    r
+}
+
+fn prepare_inner(path: &Path, mode: HimdMode, title: &str, artist: &str, album: &str, encoder: &str, step: &mut dyn FnMut(&str)) -> Result<Prepared, String> {
+    let size_mb = std::fs::metadata(path).map(|m| format!("{:.1} MB", m.len() as f64 / 1_048_576.0)).unwrap_or_else(|e| format!("can't see the file: {e}"));
+    activity::info(LOG, format!("Preparing \"{title}\" in {}: {} ({size_mb})", mode.short(), path.display()));
     if mode == HimdMode::Mp3 {
         // A copy of the file as it is (the copy is removed after writing).
         if !is_mp3(path) {
             return Err("Not an MP3 file, so it can't go on as it is: choose PCM or an ATRAC format for it".into());
         }
+        step("Copying the MP3 file");
+        let timer = activity::Timer::start();
         let dir = std::env::temp_dir().join("disc-harbor");
         let _ = std::fs::create_dir_all(&dir);
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let data_file = dir.join(format!("himd-{stamp}.mp3"));
         std::fs::copy(path, &data_file).map_err(|e| format!("Couldn't read the MP3 file: {e}"))?;
+        activity::info(LOG, format!("Copied the MP3 ({})", timer.took()));
         return Ok(Prepared { title: title.to_string(), artist: artist.to_string(), album: album.to_string(), format: Format::Mp3, frame_size: 0, data_file });
     }
+    step("Reading the music file");
+    let timer = activity::Timer::start();
     let pcm = crate::audio::decode_to_cd_pcm(path)?;
+    activity::info(LOG, format!("Read {:.1} s of music ({})", pcm.len() as f64 / 2.0 / 44100.0, timer.took()));
+    if mode != HimdMode::Pcm {
+        step(&format!("Encoding to {}", mode.short()));
+    }
     let (format, frame_size, data) = match mode {
         HimdMode::Pcm => {
             let mut b = Vec::with_capacity(pcm.len() * 2);
@@ -186,13 +209,20 @@ pub fn prepare(path: &Path, mode: HimdMode, title: &str, artist: &str, album: &s
 /// `i` is read.
 pub fn prepare_album(tracks: &[(PathBuf, String, String, String)], mode: HimdMode, encoder: &str, reading: &mut dyn FnMut(usize)) -> Result<Vec<Prepared>, String> {
     let (codec, format, want) = match mode {
-        HimdMode::Pcm | HimdMode::Mp3 => return tracks.iter().map(|(p, t, ar, al)| prepare(p, mode, t, ar, al, encoder)).collect(),
+        HimdMode::Pcm | HimdMode::Mp3 => return tracks.iter().map(|(p, t, ar, al)| prepare(p, mode, t, ar, al, encoder, &mut |_| {})).collect(),
         HimdMode::Atrac3Plus352 => ("atrac3plus", Format::Atrac3plus, 1),
         HimdMode::Lp2 => ("atrac3", Format::Atrac3, 0),
         HimdMode::Lp4 => ("atrac3_lp4", Format::Atrac3, 0),
     };
     let paths: Vec<PathBuf> = tracks.iter().map(|t| t.0.clone()).collect();
-    let album = crate::encoder::encode_album(&paths, codec, encoder, reading)?;
+    activity::info(LOG, format!("Preparing {} tracks as one gapless piece in {}, starting with {}", tracks.len(), mode.short(), paths[0].display()));
+    let timer = activity::Timer::start();
+    let album = crate::encoder::encode_album(&paths, codec, encoder, &mut |i| {
+        activity::debug(LOG, format!("Reading track {} of the gapless piece: {}", i + 1, paths[i].display()));
+        reading(i)
+    })
+    .inspect_err(|e| activity::error(LOG, format!("Couldn't prepare the gapless tracks: {e}")))?;
+    activity::info(LOG, format!("Prepared the gapless tracks ({})", timer.took()));
     if album.codec != want {
         return Err(format!("The encoder didn't produce {}", mode.short()));
     }
@@ -234,7 +264,7 @@ pub enum BatchError {
 // ---------------------------------------------------------------------------
 // Talking to the writer: a job file in, a result file and progress lines out.
 
-#[derive(Serialize, Clone, Copy)]
+#[derive(Serialize, Clone, Copy, Debug)]
 #[serde(rename_all = "snake_case")]
 enum Action {
     Write,
@@ -333,37 +363,138 @@ fn run_at(helper: &Path, via: Option<&str>, mut job: Job, progress: &mut dyn FnM
         }
         None => std::process::Command::new(helper),
     };
-    cmd.arg(&files.job).arg(&files.result).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    cmd.arg(&files.job).arg(&files.result).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = cmd.spawn().map_err(|e| match via {
-        Some(v) => format!("Couldn't ask for your password ({v}: {e}). Run install.sh from the Disc Harbor download again and add the permission rule, then plug the recorder in again."),
-        None => format!("Couldn't start the Hi-MD writer: {e}"),
+    cmd.stderr(std::process::Stdio::piped());
+    let what = format!("{:?} ({} track(s)) on {}", job.action, job.tracks.len(), job.root.display());
+    match via {
+        Some(v) => activity::info(LOG, format!("Starting the Hi-MD writer through {v} (the computer asks for a password): {what}")),
+        None => activity::info(LOG, format!("Starting the Hi-MD writer: {what}")),
+    }
+    let timer = activity::Timer::start();
+    let mut child = cmd.spawn().map_err(|e| {
+        let msg = match via {
+            Some(v) => format!("Couldn't ask for your password ({v}: {e}). Run install.sh from the Disc Harbor download again and add the permission rule, then plug the recorder in again."),
+            None => format!("Couldn't start the Hi-MD writer: {e}"),
+        };
+        activity::error(LOG, &msg);
+        msg
     })?;
-    let mut told = 0usize;
-    files.note_cancelled(job.tracks.len(), cancelled, &mut told);
+    // The writer's lines come in on their own threads, so this side can keep
+    // passing on cancels, and notice a writer that's gone quiet.
+    let (lines_tx, lines) = std::sync::mpsc::channel::<String>();
     if let Some(out) = child.stdout.take() {
-        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-            let mut parts = line.split_whitespace();
-            if parts.next() == Some("progress") {
-                if let (Some(Ok(i)), Some(Ok(f))) = (parts.next().map(str::parse::<usize>), parts.next().map(str::parse::<f32>)) {
-                    progress(i, f);
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if lines_tx.send(line).is_err() {
+                    break;
                 }
             }
-            files.note_cancelled(job.tracks.len(), cancelled, &mut told);
+        });
+    }
+    if let Some(err) = child.stderr.take() {
+        // Anything the writer (or pkexec) complains about goes in the activity log.
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                if !line.trim().is_empty() {
+                    activity::info("Hi-MD writer", line);
+                }
+            }
+        });
+    }
+    let count = job.tracks.len();
+    let mut told = 0usize;
+    let mut heard = false;
+    let mut gave_up = false;
+    let mut quiet_said = 0u64;
+    let mut last_logged: Option<(usize, u32)> = None;
+    loop {
+        files.note_cancelled(count, cancelled, &mut told);
+        match lines.recv_timeout(std::time::Duration::from_millis(250)) {
+            Ok(line) => {
+                let mut parts = line.split_whitespace();
+                if parts.next() == Some("progress") {
+                    if let (Some(Ok(i)), Some(Ok(f))) = (parts.next().map(str::parse::<usize>), parts.next().map(str::parse::<f32>)) {
+                        if !heard {
+                            activity::info(LOG, format!("The writer started writing ({} after it was started)", timer.took()));
+                        }
+                        heard = true;
+                        // A line in the log for each tenth of each track.
+                        let tenth = (f * 10.0) as u32;
+                        if last_logged != Some((i, tenth)) {
+                            last_logged = Some((i, tenth));
+                            activity::debug(LOG, format!("Writing track {}: {:.0}%", i + 1, f * 100.0));
+                        }
+                        progress(i, f);
+                    }
+                } else {
+                    activity::debug("Hi-MD writer", line);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            // The writer closed its output: it has finished.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        // Every track was cancelled before the writer began writing (it's
+        // still starting up, or waiting for a password): nothing on the disc
+        // has changed, so it's safe to stop it here.
+        // (Once a password has been given the writer runs as root and can't
+        // be stopped from here; it reads the cancel file and skips every
+        // track instead, so this keeps waiting for it.)
+        if count > 0 && !heard && !gave_up && (0..count).all(cancelled) {
+            gave_up = true;
+            match child.kill() {
+                Ok(()) => {
+                    let _ = child.wait();
+                    activity::info(LOG, format!("Stopped the Hi-MD writer before it wrote anything: every track was cancelled ({})", timer.took()));
+                    return Ok(Outcome::Done(vec![Some(crate::device::CANCELLED.to_string()); count]));
+                }
+                Err(e) => activity::info(LOG, format!("Every track was cancelled; the writer will skip them (it couldn't be stopped: {e})")),
+            }
+        }
+        // Say so in the log while the writer stays silent, every 30 seconds.
+        let secs = timer.elapsed().as_secs();
+        if !heard && count > 0 && secs >= 30 && secs / 30 > quiet_said {
+            quiet_said = secs / 30;
+            activity::warn(
+                LOG,
+                format!(
+                    "The writer has said nothing for {secs} s{} (its own log, himd-log.txt, may say what it's waiting for)",
+                    if via.is_some() { "; it may still be waiting for the password" } else { "" }
+                ),
+            );
         }
     }
     let status = child.wait();
+    let code = status.as_ref().map(|s| s.to_string()).unwrap_or_else(|e| e.to_string());
+    activity::info(LOG, format!("The Hi-MD writer finished ({code}, {})", timer.took()));
     // pkexec: 126 = the password prompt was dismissed, 127 = not authorised.
     if via.is_some() && !files.result.exists() {
         if let Ok(Some(126 | 127)) = status.as_ref().map(|s| s.code()) {
+            activity::warn(LOG, "The password wasn't given, so nothing was written");
             return Err("Writing to the Hi-MD disc was cancelled (the computer asked for your password and it wasn't given).".into());
         }
     }
-    files.outcome()
+    let r = files.outcome();
+    match &r {
+        Ok(Outcome::Done(v)) => {
+            for (i, t) in v.iter().enumerate() {
+                match t {
+                    None => activity::info(LOG, format!("Track {}: written", i + 1)),
+                    Some(e) if e == crate::device::CANCELLED => activity::info(LOG, format!("Track {}: cancelled", i + 1)),
+                    Some(e) => activity::error(LOG, format!("Track {}: {e}", i + 1)),
+                }
+            }
+        }
+        Ok(Outcome::Answer(a)) => activity::debug(LOG, format!("The writer answered {a}")),
+        Ok(Outcome::NeedsAdmin) => activity::info(LOG, "The writer needs more rights to talk to the recorder"),
+        Ok(Outcome::Failed(e)) | Err(e) => activity::error(LOG, format!("The writer failed: {e}")),
+    }
+    r
 }
 
 /// Run the writer as root: Linux asks for the person's password (pkexec).
@@ -616,6 +747,52 @@ mod tests {
     fn built_writer() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         exe.ancestors().skip(1).take(6).map(|d| d.join(HELPER_FILE)).find(|p| p.is_file())
+    }
+
+    /// A writer that says nothing (stuck starting up, or waiting for a
+    /// password) is stopped when every track is cancelled, rather than waited
+    /// for: what hung on Linux.
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_writer_is_stopped_when_everything_is_cancelled() {
+        let dir = std::env::temp_dir().join(format!("dh-himd-silent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("silent.sh");
+        std::fs::write(&script, "exec sleep 60\n").unwrap();
+        let t = Prepared { title: "A".into(), artist: String::new(), album: String::new(), format: Format::Pcm, frame_size: 64, data_file: dir.join("x.bin") };
+        let tracks = [t];
+        let started = std::time::Instant::now();
+        let asked = std::cell::Cell::new(0);
+        // Cancelled a moment after starting.
+        let cancelled = |_: usize| {
+            asked.set(asked.get() + 1);
+            started.elapsed() > std::time::Duration::from_millis(600)
+        };
+        let r = run_at(&script, Some("sh"), Job { tracks: &tracks, ..Job::new(Action::Write, &dir) }, &mut |_, _| {}, &cancelled);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "waited {:?}", started.elapsed());
+        assert!(matches!(r, Ok(Outcome::Done(ref v)) if v[0].as_deref() == Some(crate::device::CANCELLED)));
+        assert!(asked.get() > 1, "the cancel was checked while the writer was silent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A real LP4 conversion with the installed atracdenc (run by hand:
+    /// `cargo test -- --ignored converts_to_lp4`).
+    #[test]
+    #[ignore]
+    fn converts_to_lp4() {
+        let dir = std::env::temp_dir().join(format!("dh-lp4-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("tone.wav");
+        let pcm: Vec<i16> = (0..44100 * 2 * 20).map(|i| ((i as f32 / 2.0 * 0.0627).sin() * 8000.0) as i16).collect();
+        crate::audio::write_wav(&wav, &pcm).unwrap();
+        let mut steps = Vec::new();
+        let p = prepare(&wav, HimdMode::Lp4, "Tone", "", "", "", &mut |s| steps.push(s.to_string())).unwrap();
+        assert_eq!(steps, ["Reading the music file", "Encoding to LP4"]);
+        assert_eq!(p.format, Format::Atrac3);
+        assert_eq!(p.frame_size, 192);
+        assert!(std::fs::metadata(&p.data_file).unwrap().len() > 100_000);
+        let _ = std::fs::remove_file(&p.data_file);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Jobs go to the writer and its answers come back (on a folder with no disc).

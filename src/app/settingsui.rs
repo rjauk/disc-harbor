@@ -266,12 +266,58 @@ impl App {
         }
     }
 
+    /// What the activity log file records, and where it is.
+    fn activity_settings(&mut self, ui: &mut egui::Ui) {
+        use crate::activity::Level;
+        Self::settings_heading(ui, "Activity log", false);
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "A file recording what Disc Harbor does, step by step, for working out problems afterwards. It's kept small: the newest five files of up to 2 MB each.",
+                )
+                .color(DIM),
+            )
+            .wrap(),
+        );
+        let mut level = Level::from_u8(self.settings.log_level);
+        let before = level;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Record").color(TEXT));
+            egui::ComboBox::from_id_salt("log-level").width(360.0).selected_text(level.label()).show_ui(ui, |ui| {
+                for l in Level::ALL {
+                    ui.selectable_value(&mut level, l, l.label());
+                }
+            });
+        });
+        if level != before {
+            self.settings.log_level = level as u8;
+            self.settings.save();
+            crate::activity::set_level(level);
+        }
+        if level == Level::Debug {
+            ui.label(RichText::new("Everything is recorded: good while finding a problem, then set it back to the usual.").size(12.0).color(AMBER));
+        }
+        ui.horizontal(|ui| {
+            if let Some(dir) = crate::activity::dir() {
+                if ui.button("Open the log folder").on_hover_text(dir.display().to_string()).clicked() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    crate::himd::open_in_file_browser(&dir);
+                }
+            }
+            if let Some(f) = crate::activity::current_file() {
+                ui.label(RichText::new(f.display().to_string()).size(11.0).color(DIM));
+            }
+        });
+        ui.add_space(10.0);
+    }
+
     fn settings_app(&mut self, ui: &mut egui::Ui) {
         if cfg!(target_os = "windows") {
             self.install_settings(ui);
             ui.add_space(10.0);
         }
         self.update_settings(ui);
+        self.activity_settings(ui);
         Self::settings_heading(ui, "Support Disc Harbor", false);
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Disc Harbor {} is free. If you'd like to support it:", env!("CARGO_PKG_VERSION"))).color(DIM));

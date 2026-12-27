@@ -628,6 +628,8 @@ fn clock(secs: u64) -> String {
 
 /// Add a line to the Hi-MD log (kept so problems can be worked out later).
 pub fn log(line: &str) {
+    // Disc Harbor copies these into its activity log too.
+    eprintln!("{line}");
     let Some(dir) = safety_dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
     let p = dir.join("himd-log.txt");
@@ -1193,15 +1195,28 @@ pub fn write_batch(root: &Path, tracks: &[Prepared], progress: &mut dyn FnMut(us
     if !tracks.is_empty() && tracks.iter().all(|t| t.format == Format::Mp3) {
         return write_mp3_batch(root, tracks, progress, cancelled);
     }
-    let mut disc = Disc::open(root).map_err(BatchError::Failed)?;
+    let mut disc = Disc::open(root).map_err(|e| {
+        log(&format!("write on {}: couldn't open the disc: {e}", root.display()));
+        BatchError::Failed(e)
+    })?;
     let drive = match Drive::open(root) {
         Ok(d) => d,
-        Err(ScsiError::NeedsAdmin) => return Err(BatchError::NeedsAdmin),
-        Err(e) => return Err(BatchError::Failed(e.to_string())),
+        Err(ScsiError::NeedsAdmin) => {
+            log(&format!("write on {}: the recorder's commands need more rights", root.display()));
+            return Err(BatchError::NeedsAdmin);
+        }
+        Err(e) => {
+            log(&format!("write on {}: couldn't open the recorder: {e}", root.display()));
+            return Err(BatchError::Failed(e.to_string()));
+        }
     };
+    log(&format!("write on {}: starting the handshake with the recorder", root.display()));
     let mut session = match when_ready("handshake", || Session::start(&drive, &disc)) {
         Ok(s) => s,
-        Err(ScsiError::NeedsAdmin) => return Err(BatchError::NeedsAdmin),
+        Err(ScsiError::NeedsAdmin) => {
+            log(&format!("write on {}: the handshake needs more rights", root.display()));
+            return Err(BatchError::NeedsAdmin);
+        }
         Err(e) => {
             log(&format!("write on {}: handshake failed: {e}", root.display()));
             return Err(BatchError::Failed(e.to_string()));

@@ -311,28 +311,109 @@ fn run(exe: &Path, kind: AtracKind, wav: &Path, out: &Path) -> Result<(), String
     run_codec(exe, codec_arg(kind), wav, out)
 }
 
+thread_local! {
+    /// Set by `stoppable`: raising it stops this thread's encoder run.
+    static STOP: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What an encoder run that was stopped reports.
+pub const STOPPED: &str = "The encoder was stopped";
+
+/// Run `f` on this thread so that raising `stop` ends any encoder it's
+/// running (the encoder program is closed and `STOPPED` comes back).
+pub fn stoppable<T>(stop: std::sync::Arc<std::sync::atomic::AtomicBool>, f: impl FnOnce() -> T) -> T {
+    STOP.with(|s| *s.borrow_mut() = Some(stop));
+    let r = f();
+    STOP.with(|s| *s.borrow_mut() = None);
+    r
+}
+
+fn stop_asked() -> bool {
+    STOP.with(|s| s.borrow().as_ref().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
+/// The last few lines a program printed (for the log).
+fn tail(text: &str, n: usize) -> String {
+    // atracdenc redraws its progress with carriage returns: keep the last.
+    let lines: Vec<&str> = text.lines().filter_map(|l| l.rsplit('\r').map(str::trim).find(|s| !s.is_empty())).collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
 fn run_codec(exe: &Path, codec: &str, wav: &Path, out: &Path) -> Result<(), String> {
+    use crate::activity;
+    use std::io::Read;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["-e", codec, "-i"]).arg(wav).arg("-o").arg(out);
+    // Nothing to type in: an encoder that asked would otherwise wait forever.
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // no console window
     }
-    let output = cmd.output().map_err(|e| format!("Couldn't start the encoder ({}): {e}", exe.display()))?;
+    let wav_mb = std::fs::metadata(wav).map(|m| m.len() as f64 / 1_048_576.0).unwrap_or(0.0);
+    activity::info("Encoder", format!("Running {} -e {codec} on {wav_mb:.1} MB of audio", exe.display()));
+    let timer = activity::Timer::start();
+    let mut child = cmd.spawn().map_err(|e| {
+        let msg = format!("Couldn't start the encoder ({}): {e}", exe.display());
+        activity::error("Encoder", &msg);
+        msg
+    })?;
+    // Read what it prints as it goes, so a chatty encoder never fills the pipe and stalls.
+    let reader = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut s = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut s);
+            }
+            String::from_utf8_lossy(&s).to_string()
+        })
+    };
+    let out_t = reader(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err_t = reader(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let mut said_slow = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {}
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("Lost track of the encoder: {e}"));
+            }
+        }
+        if stop_asked() {
+            let _ = child.kill();
+            let _ = child.wait();
+            activity::info("Encoder", format!("Stopped the encoder when asked ({})", timer.took()));
+            return Err(STOPPED.into());
+        }
+        if !said_slow && timer.elapsed() >std::time::Duration::from_secs(120) {
+            said_slow = true;
+            activity::warn("Encoder", "The encoder has been running for 2 minutes and hasn't finished yet");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let stdout = out_t.join().unwrap_or_default();
+    let stderr = err_t.join().unwrap_or_default();
     // Windows couldn't load a part it needs (STATUS_DLL_NOT_FOUND): the
     // Visual C++ runtime isn't on this computer.
-    if output.status.code() == Some(0xC000_0135_u32 as i32) {
+    if status.code() == Some(0xC000_0135_u32 as i32) {
+        activity::error("Encoder", "The encoder couldn't start: the Visual C++ runtime is missing");
         return Err(format!(
             "The LP2/LP4 encoder needs Microsoft's free \"Visual C++ Redistributable\" (x86), which isn't on this computer. Install it from {} (Settings has a link), then try again.",
             crate::install::RUNTIME_URL
         ));
     }
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        let out_txt = String::from_utf8_lossy(&output.stdout);
-        let last = err.lines().chain(out_txt.lines()).filter(|l| !l.trim().is_empty()).last().unwrap_or("").to_string();
+    let printed = tail(&format!("{stdout}\n{stderr}"), 6);
+    if !status.success() {
+        activity::error("Encoder", format!("The encoder failed ({status}, {}). It said:\n{printed}", timer.took()));
+        let last = printed.lines().last().unwrap_or("").to_string();
         return Err(format!("The encoder failed: {last}"));
+    }
+    let out_kb = std::fs::metadata(out).map(|m| m.len() / 1024).unwrap_or(0);
+    activity::info("Encoder", format!("The encoder finished ({}), {out_kb} KB out", timer.took()));
+    if !printed.is_empty() {
+        activity::debug("Encoder", format!("It said:\n{printed}"));
     }
     Ok(())
 }
@@ -340,6 +421,36 @@ fn run_codec(exe: &Path, codec: &str, wav: &Path, out: &Path) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_the_last_lines_an_encoder_printed() {
+        assert_eq!(tail("start\n10%\r20%\r30%\ndone\n\n", 2), "30%\ndone");
+        assert_eq!(tail("", 3), "");
+    }
+
+    /// A stopped encoder run ends straight away (on a program that would
+    /// otherwise run on for a minute).
+    #[cfg(unix)]
+    #[test]
+    fn an_encoder_run_can_be_stopped() {
+        let dir = std::env::temp_dir().join(format!("dh-enc-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("slow-encoder");
+        std::fs::write(&fake, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s2 = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            s2.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let r = stoppable(stop, || run_codec(&fake, "atrac3", &dir.join("in.wav"), &dir.join("out.oma")));
+        assert_eq!(r, Err(STOPPED.to_string()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn cuts_at_the_nearest_frame() {

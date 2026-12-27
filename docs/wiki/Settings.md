@@ -51,6 +51,15 @@ Install Disc Harbor on this computer (Start menu and, if you like, desktop short
 - **Check now** looks straight away.
 - **Update to X...** opens the update window with **Update now** (Windows and Linux). See [Updates](Installing-and-updating#updates).
 
+### Activity log
+
+A file recording what Disc Harbor does, step by step: music folders being checked, network folders connecting, music being read and converted, the Hi-MD writer starting and how far it got, cancels, and every message from the log at the bottom of the window. It's there for working out problems afterwards, even after the app has been closed.
+
+- **Record** chooses how much goes in: **Errors only**, **Errors and warnings**, **Errors, warnings and what happens** (the usual), or **Everything, step by step** (for finding a problem; set it back afterwards).
+- **Open the log folder** shows the files. The current one is `activity.log`; at 2 MB it's renamed `activity.1.log` and a new one started, keeping the newest five (about 10 MB at most).
+
+The logs are in the `logs` folder of Disc Harbor's settings folder (`%APPDATA%\DiscHarbor\logs` on Windows, `~/.config/DiscHarbor/logs` on Linux).
+
 ### Support Disc Harbor
 
 Disc Harbor is free. **Buy me a coffee** if you'd like to support it.

@@ -1,13 +1,18 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.8
+## What's new in 0.1.9
+
+- **Hi-MD sends no longer get stuck.** On Linux, sending a track from a network folder in LP4 or ATRAC3plus could sit at "Converting 0%", with Cancel stuck at "Cancelling" and Disconnect refused until the app was closed. Music is now read in full before converting, trying again if a network folder stops answering for a moment. Cancel stops converting straight away, and also stops the Hi-MD writer if it hasn't begun writing (or is still waiting for your password). Disconnect works again as soon as the send has ended, however it ended. The track shows what it's doing: "Reading the music file", then "Encoding to LP4".
+- **An activity log.** A file recording each step Disc Harbor takes (music folders being checked, network folders connecting, music being read and encoded, the Hi-MD writer starting and how far it got, cancels, errors), for working out problems afterwards. Choose how much it records in **Settings › App and updates › Activity log**, from errors only to everything. It's kept small: the newest five files of up to 2 MB each. **Open the activity log** is in Help › Problems and support.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.9 is out (Windows and Linux).
+
+## What was new in 0.1.8
 
 - **New music shows up while a rescan runs.** Adding a folder (such as a NAS) to a library that already has music used to show the new tracks only when the whole check had finished, which could take half an hour on a big share. Now new and changed tracks appear in My Music as they're found, a batch twice a second, and **Stop** keeps everything found so far.
 - **Settings in tabs.** Settings is split into **My Music**, **Sending to disc**, **Ripping CDs** and **App and updates**, instead of one long list.
 - **Help in tabs, linked to the user guide.** Help has **Getting started**, **What it can do**, **Hi-MD discs** and **Problems and support** tabs, an **Open the user guide** button, and links to the matching [user guide](https://github.com/rjauk/disc-harbor/wiki) page for each feature.
 - **A log that folds away.** **Hide** folds the log at the bottom to one line for more room, which helps on laptop screens (it starts folded on short screens). The latest news stays on that line, new errors show there in red with a count, and clicking it opens the whole log again.
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.8 is out (Windows and Linux).
 
 ## What was new in 0.1.7
 
