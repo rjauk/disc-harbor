@@ -182,6 +182,20 @@ fn front(card: &Card, fonts: &Fonts, cover: Option<(&Path, u32, u32)>, x: f32, w
     let (title, artist) = (card.title.trim(), card.artist.trim());
     let any_text = card.front_text && !(title.is_empty() && artist.is_empty());
     match picture {
+        Some((path, iw, ih)) if card.cover_fit == CoverFit::Blend => {
+            // The picture whole above the names' band, the gaps blended in.
+            let band = if any_text { 13.0 } else { 0.0 };
+            let h = HEIGHT - band;
+            match super::blend::blended(path, iw, ih, w, h) {
+                Some(p) => out.push(Prim::Image { x, y: 0.0, w, h, path: p, uv: [0.0, 0.0, 1.0, 1.0] }),
+                // Already the right shape (or unreadable): as it is.
+                None => out.push(Prim::Image { x, y: 0.0, w, h, path: path.to_path_buf(), uv: crop_uv(iw, ih, w, h) }),
+            }
+            if any_text {
+                out.push(Prim::Rect { x, y: h, w, h: band, colour: card.background });
+                names(fonts, card, cx, h + 1.2, inner, out);
+            }
+        }
         Some((path, iw, ih)) if card.cover_fit == CoverFit::Fill => {
             out.push(Prim::Image { x, y: 0.0, w, h: HEIGHT, path: path.to_path_buf(), uv: crop_uv(iw, ih, w, HEIGHT) });
             if any_text {
@@ -524,8 +538,9 @@ mod tests {
         c.front_text = false;
         let p = card(&c, &fonts, None);
         let t = texts(&p);
-        // Only the big title on the front (there's no picture).
-        assert_eq!(t, vec!["Harbour Lights"]);
+        // Only the big title on the front (there's no picture); with a wider
+        // stand-in typeface (Linux) it may take two lines.
+        assert_eq!(t.join(" "), "Harbour Lights");
     }
 
     #[test]

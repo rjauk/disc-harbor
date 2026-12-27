@@ -1,6 +1,6 @@
 # Ripping CDs
 
-> Ripping CDs works on **Windows** for now.
+> Ripping CDs works on **Windows** and **Linux** for now. On Linux the CD drive is `/dev/sr0` (and so on), which desktop users can normally read; if Disc Harbor says it isn't allowed to read the drive, add yourself to the `cdrom` group (`sudo usermod -aG cdrom $USER`), then log out and back in.
 
 Disc Harbor copies a music CD into My Music as FLAC or WAV files, with the album and track titles looked up on MusicBrainz and the cover from the Cover Art Archive. Ripping carries on in the background while you browse, listen and send.
 

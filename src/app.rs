@@ -131,6 +131,15 @@ fn encoder_help() -> &'static str {
 }
 const HIMD_WRITTEN: &str = "Written";
 
+/// The "Add network folder" fields.
+#[derive(Default)]
+struct NetAdd {
+    address: String,
+    user: String,
+    password: String,
+    error: Option<String>,
+}
+
 /// A search for a track whose file moved (see `App::find_moved`).
 struct Finding {
     old: PathBuf,
@@ -282,6 +291,14 @@ pub struct App {
     scan_buf: Vec<LibTrack>,
     /// The check shows tracks as they are found (nothing was cached).
     scan_live: bool,
+    /// How far the check has got: (music files found, read, folder being looked in).
+    scan_progress: (usize, usize, String),
+    /// Music folders the last check couldn't open (their tracks were kept).
+    scan_unreachable: Vec<PathBuf>,
+    /// Adding a folder by its network address: the window's fields.
+    net_add: Option<NetAdd>,
+    /// Connecting to a network folder in the background.
+    net_rx: Option<Receiver<Result<(String, PathBuf), String>>>,
     /// Bumped whenever the library list changes (to regroup the Artists view).
     lib_version: u64,
     groups_cache: Option<((u64, usize, bool, library::ArtistOptions), Vec<library::ArtistGroup>)>,
@@ -387,6 +404,10 @@ impl App {
             scanning: false,
             scan_buf: Vec::new(),
             scan_live: false,
+            scan_progress: (0, 0, String::new()),
+            scan_unreachable: Vec::new(),
+            net_add: None,
+            net_rx: None,
             finding: None,
             lib_tab: 0,
             add_tab: 0,
@@ -482,6 +503,15 @@ impl App {
             // Preview of the "Add" tab's "Files and Folders".
             app.lib_tab = 1;
             app.add_tab = 0;
+            if std::env::var_os("DISC_HARBOR_PREVIEW_NET").is_some() {
+                // With "Add network folder" open, as after a refused password.
+                app.net_add = Some(NetAdd {
+                    address: "smb://nas/music".into(),
+                    user: "rob".into(),
+                    password: "secret".into(),
+                    error: Some("The share didn't accept that user name and password".into()),
+                });
+            }
         }
         if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_RIP").is_some() {
             // Preview of the "Add" tab, ripping a pretend disc.
@@ -545,7 +575,8 @@ impl App {
             // "Name from album", filled in, once the demo disc is read.
             app.namer.preview_pending = std::env::var_os("DISC_HARBOR_PREVIEW_NAMER").is_some();
             // "Label maker..." (1, tracks, sheet, label, label-sizes
-            // or label-sheet), once the demo disc is read.
+            // or label-sheet), once the demo disc is read; "album" opens it
+            // for an album in My Music, as right-clicking its name does.
             app.jcard.preview_pending = std::env::var("DISC_HARBOR_PREVIEW_JCARD").ok();
             app.dev.disc_sel.insert(1);
             if std::env::var_os("DISC_HARBOR_PREVIEW_COVERS").is_some() {
@@ -889,7 +920,34 @@ impl App {
         self.scan_rx = Some(rx);
         let mut sources = self.settings.folders.clone();
         sources.extend(self.settings.files.iter().cloned());
-        library::scan(sources, cached, tx, ctx.clone());
+        self.scan_progress = (0, 0, String::new());
+        self.scan_unreachable.clear();
+        // Network folders that aren't connected (after a restart) are
+        // connected again from their address first.
+        let net = self.settings.network.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            crate::netfolder::reconnect_all(&net);
+            library::scan(sources, cached, tx, ctx);
+        });
+    }
+
+    /// Stop a check that is taking too long (a network share that has
+    /// stopped answering): the list stays as it was, plus anything new
+    /// already shown.
+    fn stop_scan(&mut self) {
+        if !self.scanning {
+            return;
+        }
+        self.scanning = false;
+        self.scan_rx = None;
+        self.scan_buf.clear();
+        self.rescan_after = false;
+        self.lib_version += 1;
+        if self.scan_live {
+            library::save_cache(&self.library);
+        }
+        self.info("Stopped checking the music folders; the list is as it was before".to_string());
     }
 
     /// Check the folders now, or as soon as the check under way finishes
@@ -943,6 +1001,49 @@ impl App {
         self.rescan(ctx);
     }
 
+    /// Connect to the network folder typed in the "Add network folder"
+    /// fields, in the background; `poll_events` adds it when it opens.
+    fn connect_net_folder(&mut self) {
+        let Some(n) = &mut self.net_add else { return };
+        if self.net_rx.is_some() {
+            return;
+        }
+        n.error = None;
+        let (addr, user, pass) = (n.address.clone(), n.user.clone(), n.password.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::netfolder::connect(&addr, &user, &pass));
+            ctx.request_repaint();
+        });
+        self.net_rx = Some(rx);
+    }
+
+    /// A network folder has opened (or not).
+    fn net_folder_connected(&mut self, res: Result<(String, PathBuf), String>) {
+        match res {
+            Ok((address, path)) => {
+                self.net_add = None;
+                self.settings.network.retain(|n| n.address != address && n.path != path);
+                self.settings.network.push(library::NetFolder { address: address.clone(), path: path.clone() });
+                if !self.settings.folders.contains(&path) {
+                    self.settings.folders.push(path.clone());
+                }
+                self.settings.save();
+                self.scan_unreachable.retain(|p| *p != path);
+                self.info(format!("Added the network folder {address}"));
+                let ctx = self.ctx.clone();
+                self.rescan_soon(&ctx);
+            }
+            Err(e) => {
+                if let Some(n) = &mut self.net_add {
+                    n.error = Some(e.clone());
+                }
+                self.error(e);
+            }
+        }
+    }
+
     fn add_folder(&mut self, ctx: &egui::Context) {
         if let Some(dir) = rfd::FileDialog::new().set_title("Choose a music folder").pick_folder() {
             if !self.settings.folders.contains(&dir) {
@@ -991,6 +1092,10 @@ impl App {
     }
 
     fn poll_events(&mut self) {
+        if let Some(res) = self.net_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.net_rx = None;
+            self.net_folder_connected(res);
+        }
         let latest = self.himd_rx.as_ref().and_then(|rx| rx.try_iter().last());
         if let Some(list) = latest {
             self.sync_himd(list);
@@ -998,11 +1103,24 @@ impl App {
         if let Some(rx) = &self.scan_rx {
             let mut done = None;
             let mut found = Vec::new();
+            let mut unreachable = Vec::new();
             while let Ok(m) = rx.try_recv() {
                 match m {
                     ScanMsg::Found(t) => found.push(t),
                     ScanMsg::Done(n, reused) => done = Some((n, reused)),
+                    ScanMsg::Progress { found, read, folder } => {
+                        self.scan_progress.0 = found;
+                        self.scan_progress.1 = read;
+                        if let Some(f) = folder {
+                            self.scan_progress.2 = f;
+                        }
+                    }
+                    ScanMsg::Unreachable(p) => unreachable.push(p),
                 }
+            }
+            for p in unreachable {
+                self.error(format!("Couldn't open the music folder {} (a network share that isn't connected?); its tracks are kept as they were", p.display()));
+                self.scan_unreachable.push(p);
             }
             if self.scan_live {
                 if !found.is_empty() {
@@ -1018,10 +1136,14 @@ impl App {
             if let Some((n, reused)) = done {
                 self.scanning = false;
                 self.scan_rx = None;
-                if !self.scan_live {
-                    // Swap in the checked list, keeping the selection by file.
+                {
+                    // Swap in the checked list (in file order, as files are
+                    // read several at a time), keeping the selection by file.
                     let picked: Vec<Option<PathBuf>> = self.lib_sel.iter().filter_map(|i| self.library.get(*i)).map(|t| t.path.clone()).collect();
-                    self.library = std::mem::take(&mut self.scan_buf);
+                    if !self.scan_live {
+                        self.library = std::mem::take(&mut self.scan_buf);
+                    }
+                    self.library.sort_by(|a, b| a.path.cmp(&b.path));
                     self.lib_sel = self
                         .library
                         .iter()
@@ -2121,8 +2243,20 @@ impl App {
                     ui.label(RichText::new(format!("{} tracks", self.library.len())).color(DIM));
                     if self.scanning {
                         ui.add(egui::Spinner::new().size(14.0));
-                        if !self.scan_live {
-                            ui.label(RichText::new("checking for changes").size(11.0).color(DIM));
+                        let (found, read, folder) = &self.scan_progress;
+                        let what = if *found == 0 && folder.is_empty() {
+                            if self.scan_live { "looking for music".to_string() } else { "checking for changes".to_string() }
+                        } else if read < found || !folder.is_empty() {
+                            format!("{} {read} of {found} music files found so far", if self.scan_live { "read" } else { "checked" })
+                        } else {
+                            format!("{read} music files")
+                        };
+                        let shown = ui.label(RichText::new(what).size(11.0).color(DIM));
+                        if !folder.is_empty() {
+                            shown.on_hover_text(format!("Looking in {folder}"));
+                        }
+                        if ui.small_button("Stop").on_hover_text("Stop checking (if a network share has stopped answering); the list stays as it was").clicked() {
+                            self.stop_scan();
                         }
                     }
                 });
@@ -2674,6 +2808,8 @@ impl App {
         let mut toggle_album: Option<(String, String)> = None;
         let mut select_group: Option<(Vec<usize>, bool)> = None; // (tracks, add to selection)
         let mut send_group: Option<Vec<usize>> = None;
+        // "Label maker for this album...": the album's tracks and its name.
+        let mut label_album: Option<(Vec<usize>, String)> = None;
         let mut clicked: Option<usize> = None;
         let mut dbl: Option<usize> = None;
         let mut drag_start = false;
@@ -2762,6 +2898,15 @@ impl App {
                                 send_group = Some(all.clone());
                                 ui.close();
                             }
+                            if by_album
+                                && ui
+                                    .button("Label maker for this album...")
+                                    .on_hover_text("Make a J-card and disc labels for this album, filled in from its tags: the album, artist, track list, times and cover")
+                                    .clicked()
+                            {
+                                label_album = Some((all.clone(), g.name.clone()));
+                                ui.close();
+                            }
                             let folder = all.first().and_then(|i| self.library[*i].path.clone());
                             tag_menu(ui, &self.library, all.clone(), folder);
                         });
@@ -2797,6 +2942,16 @@ impl App {
                             }
                             if ui.button("Send album to the disc").clicked() {
                                 send_group = Some(a.tracks.clone());
+                                ui.close();
+                            }
+                            // "On compilations" is songs from several albums, not one album.
+                            if a.name != library::ON_COMPILATIONS
+                                && ui
+                                    .button("Label maker for this album...")
+                                    .on_hover_text("Make a J-card and disc labels for this album, filled in from its tags: the album, artist, track list, times and cover")
+                                    .clicked()
+                            {
+                                label_album = Some((a.tracks.clone(), a.name.clone()));
                                 ui.close();
                             }
                             let folder = a.tracks.first().and_then(|i| self.library[*i].path.clone());
@@ -2902,6 +3057,9 @@ impl App {
         if let Some(tracks) = send_group {
             self.lib_sel = tracks.into_iter().collect();
             self.send_selected();
+        }
+        if let Some((tracks, name)) = label_album {
+            self.open_jcard_for_album(&tracks, &name);
         }
         if let Some(i) = clicked {
             if mods.shift {
@@ -4634,7 +4792,7 @@ impl App {
                     ui.label("4. Press Connect. If nothing is found, press \"USB devices\" on the main screen: it lists everything Windows sees, and has a \"Set up driver\" button next to any device without a driver (the recorder shows as \"Unknown device\", problem code 28).");
                     ui.add_space(8.0);
                     ui.label(RichText::new("What works").strong().size(15.0));
-                    ui.label("- See the disc: title, tracks, groups, times and free space.\n- Record music from MP3, FLAC, WAV, OGG or M4A in SP.\n- LP2 / LP4 with the built-in open-source encoder (atracdenc), or from files that are already ATRAC.\n- Gapless albums: tracks that follow on in an album play straight through, with no gap or click (the \"Gapless albums\" switch under the record mode).\n- Rename the disc and tracks, delete, move, group, erase.\n- Play, pause, stop, skip and eject.\n- Copy tracks back to the computer (Sony MZ-RH1 only - other recorders block this).\n- Rip CDs into My Music (Windows): open the \"Add\" tab; ripping carries on while you use the rest of the app. Titles and covers are looked up online, tracks are saved as FLAC or WAV with their titles and cover, and \"Rip and send\" records them onto the disc straight after.\n- Record records and tapes (My Music › Add › Line in) from a line-in or USB deck, or on Windows another app's sound, cut into tracks and saved into My Music.\n- Clean up library: fix names, find albums and covers, sort folders. Duplicates, leftovers and tracks you delete go to Disc Harbor's Recycle Bin (a \"_Set aside by Disc Harbor\" folder in your music folder) until you press Empty Recycle Bin.\n- Update now (Windows and Linux): when a new version is out, install it from inside the app. It waits while music is being sent, recorded or ripped.\n- Label maker (on the recorder's tab): print a J-card for the case and stick-on labels for the disc, filled in from the disc with its cover found for you. Several discs share a page; print it, or save it as a PDF.");
+                    ui.label("- See the disc: title, tracks, groups, times and free space.\n- Record music from MP3, FLAC, WAV, OGG or M4A in SP.\n- LP2 / LP4 with the built-in open-source encoder (atracdenc), or from files that are already ATRAC.\n- Gapless albums: tracks that follow on in an album play straight through, with no gap or click (the \"Gapless albums\" switch under the record mode).\n- Rename the disc and tracks, delete, move, group, erase.\n- Play, pause, stop, skip and eject.\n- Copy tracks back to the computer (Sony MZ-RH1 only - other recorders block this).\n- Rip CDs into My Music (Windows and Linux): open the \"Add\" tab; ripping carries on while you use the rest of the app. Titles and covers are looked up online, tracks are saved as FLAC or WAV with their titles and cover, and \"Rip and send\" records them onto the disc straight after.\n- Record records and tapes (My Music › Add › Line in) from a line-in or USB deck, or everything the computer plays (on Windows also one app's sound), cut into tracks and saved into My Music.\n- Clean up library: fix names, find albums and covers, sort folders. Duplicates, leftovers and tracks you delete go to Disc Harbor's Recycle Bin (a \"_Set aside by Disc Harbor\" folder in your music folder) until you press Empty Recycle Bin.\n- Update now (Windows and Linux): when a new version is out, install it from inside the app. It waits while music is being sent, recorded or ripped.\n- Label maker (on the recorder's tab): print a J-card for the case and stick-on labels for the disc, filled in from the disc with its cover found for you; or right-click an album in My Music for \"Label maker for this album...\". Several discs share a page; print it, or save it as a PDF.\n- Network folders (Windows and Linux): My Music › Add › \"Add network folder\" adds music from a NAS by its address.");
                     ui.add_space(8.0);
                     ui.label(RichText::new("Not supported").strong().size(15.0));
                     ui.label("- Writing PCM and ATRAC to Hi-MD discs on macOS (Windows and Linux only for now; \"MP3 as is\" works on a Mac too).\n- Copying protected tracks off Hi-MD discs.\n- Old protected music libraries (OpenMG) from the original software.");

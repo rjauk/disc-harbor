@@ -26,6 +26,9 @@ mod selfupdate;
 mod split;
 mod record;
 mod appsound;
+#[cfg(target_os = "linux")]
+mod pulse;
+mod netfolder;
 mod identify;
 mod usbdriver;
 mod update;

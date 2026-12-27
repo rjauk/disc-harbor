@@ -11,6 +11,75 @@ use crate::rip::{self, Plan, PlanTrack, RipEv};
 /// What "Files and Folders" does (a tip on the tab and its ⓘ).
 const FILES_INTRO: &str = "Add the folder your music is in (for example your music drive): everything in it shows in My Music and is kept up to date. Single files from elsewhere can be added too.";
 
+/// What "Add network folder" does.
+const NET_TIP: &str = "Add music from a NAS or another computer by typing its address, e.g. smb://nas/music or \\\\nas\\music. Disc Harbor connects to it (with a user name and password if the share asks for them) and connects again after a restart.";
+
+/// Examples of addresses, for this computer.
+const NET_HINT: &str = if cfg!(windows) { "\\\\nas\\music  or  smb://nas/music" } else { "smb://nas/music  or  \\\\nas\\music" };
+
+impl App {
+    /// The "Add network folder" fields, while they are open.
+    fn net_add_panel(&mut self, ui: &mut egui::Ui) {
+        if self.net_add.is_none() {
+            return;
+        }
+        let busy = self.net_rx.is_some();
+        let mut connect = false;
+        let mut close = false;
+        egui::Frame::new().fill(ROW_ALT).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+            let Some(n) = &mut self.net_add else { return };
+            ui.label(RichText::new("Add a network folder").strong().color(TEXT));
+            ui.label(RichText::new(NET_TIP).size(11.5).color(DIM));
+            ui.add_space(4.0);
+            egui::Grid::new("net-add").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label(RichText::new("Address").color(DIM));
+                let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut n.address).desired_width(340.0).hint_text(NET_HINT));
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    connect = true;
+                }
+                ui.end_row();
+                ui.label(RichText::new("User name").color(DIM));
+                ui.add_enabled(!busy, egui::TextEdit::singleline(&mut n.user).desired_width(200.0).hint_text("if the share asks for one"));
+                ui.end_row();
+                ui.label(RichText::new("Password").color(DIM));
+                let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut n.password).password(true).desired_width(200.0));
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    connect = true;
+                }
+                ui.end_row();
+            });
+            ui.label(
+                RichText::new("The password is only used to connect; Disc Harbor doesn't save it (after a restart it connects again if your computer remembers the share's password).")
+                    .size(11.0)
+                    .color(DIM),
+            );
+            ui.horizontal(|ui| {
+                let can = !busy && !n.address.trim().is_empty();
+                let b = egui::Button::new(RichText::new("Connect").color(BG).strong()).fill(ACCENT);
+                if ui.add_enabled(can, b).clicked() {
+                    connect = true;
+                }
+                if ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked() {
+                    close = true;
+                }
+                if busy {
+                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.label(RichText::new("Connecting...").size(12.0).color(DIM));
+                }
+            });
+            if let Some(e) = &n.error {
+                ui.label(RichText::new(e).size(12.0).color(RED));
+            }
+        });
+        ui.add_space(6.0);
+        if close {
+            self.net_add = None;
+        } else if connect && !busy && self.net_add.as_ref().is_some_and(|n| !n.address.trim().is_empty()) {
+            self.connect_net_folder();
+        }
+    }
+}
+
 /// What "Rip a CD" does (a tip on the tab and beside "CD drive").
 const RIP_INTRO: &str = "Copy a music CD into My Music, with titles and cover looked up online.";
 
@@ -269,7 +338,7 @@ impl App {
 
     fn read_cd(&mut self) {
         let Some(letter) = self.rip.letter() else {
-            self.rip.note = Some((AMBER, if cfg!(target_os = "windows") { "No CD drive found. Plug in a CD drive and press Look again." } else { "Ripping CDs works on Windows for now." }.into()));
+            self.rip.note = Some((AMBER, if crate::cd::SUPPORTED { "No CD drive found. Plug in a CD drive and press Look again." } else { "Ripping CDs works on Windows and Linux for now." }.into()));
             return;
         };
         self.rip.clear_disc();
@@ -557,13 +626,31 @@ impl App {
                         self.add_files(files);
                     }
                 }
+                if ui.add_enabled(self.net_add.is_none(), egui::Button::new("Add network folder")).on_hover_text(NET_TIP).clicked() {
+                    self.net_add = Some(super::NetAdd::default());
+                }
                 super::recui::info(ui, FILES_INTRO);
             });
+            self.net_add_panel(ui);
             let mut remove = None;
+            let mut reconnect = None;
             for (i, f) in self.settings.folders.iter().enumerate() {
+                let net = self.settings.network.iter().find(|n| n.path == *f);
+                let missing = self.scan_unreachable.contains(f);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Folder").size(11.5).color(DIM));
-                    ui.label(RichText::new(f.display().to_string()).size(12.5).color(TEXT));
+                    ui.label(RichText::new(if net.is_some() { "Network" } else { "Folder" }).size(11.5).color(DIM));
+                    let shown = net.map(|n| n.address.clone()).unwrap_or_else(|| f.display().to_string());
+                    let l = ui.label(RichText::new(shown).size(12.5).color(TEXT));
+                    if net.is_some() {
+                        l.on_hover_text(format!("Opened as {}", f.display()));
+                    }
+                    if missing {
+                        ui.label(RichText::new("not connected").size(11.5).color(AMBER))
+                            .on_hover_text("This folder couldn't be opened at the last check, so its tracks were kept as they were");
+                        if ui.small_button("Connect").on_hover_text("Connect to it again").clicked() {
+                            reconnect = Some(net.map(|n| n.address.clone()).unwrap_or_else(|| f.display().to_string()));
+                        }
+                    }
                     if ui.small_button("Remove").on_hover_text("Stop showing this folder in My Music (nothing is deleted)").clicked() {
                         remove = Some(i);
                     }
@@ -572,8 +659,14 @@ impl App {
             if !self.settings.files.is_empty() {
                 ui.label(RichText::new(format!("Plus {} single file(s) added by hand.", self.settings.files.len())).size(12.0).color(DIM));
             }
+            if let Some(address) = reconnect {
+                self.net_add = Some(super::NetAdd { address, ..Default::default() });
+                self.connect_net_folder();
+            }
             if let Some(i) = remove {
-                self.settings.folders.remove(i);
+                let gone = self.settings.folders.remove(i);
+                self.settings.network.retain(|n| n.path != gone);
+                self.scan_unreachable.retain(|p| *p != gone);
                 self.settings.save();
                 let ctx = ui.ctx().clone();
                 self.rescan(&ctx);

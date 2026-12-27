@@ -1,6 +1,20 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.6
+## What's new in 0.1.7
+
+- **Labels for any album in My Music.** Right-click an album's name (in the Albums or Artists view, or its title or front cover in Cover Art) and choose **Label maker for this album...**. The J-card and disc label are filled in from the album's tags: the album, artist, track list with times, "CD 1"/"CD 2" headings on multi-CD albums, each track's artist on compilations, and the cover. Each album's design is kept.
+- **Fill, whole picture.** A new choice for the J-card's front and the disc label: the whole cover is shown, so lettering near its edges isn't cut off, and the gaps around it are filled with the cover's own edges, softly blurred so it blends in. "Fill the front" and "Fill the label" are still there and are still the default.
+- **You can see the cover search working.** While the Label maker looks for a cover there's a spinner, what it's doing (looking in your music, searching MusicBrainz and the Cover Art Archive, downloading), a seconds counter and **Stop looking**, plus a badge over the preview.
+- **Network folders.** **Add network folder** on My Music's Add tab adds music from a NAS or another computer by its address (`smb://nas/music` or `\\nas\music`), with a user name and password if the share needs them, and connects again after a restart (Windows and Linux).
+- **Faster, stoppable rescans.** Tracks show up as they're found, with the folder being looked in, and **Stop** ends a rescan of a share that has stopped answering.
+- **Rip CDs on Linux.** Ripping CDs (named from MusicBrainz, CD-Text, the double-read check and Eject) now works on Linux too.
+- **Better line-in recording on Linux.** Each input and connector (Line In, Microphone) is listed as the desktop's sound settings show it, with its input volume beside the level meter, and everything the computer plays can be recorded. It needs `pactl` and `parec` (`pulseaudio-utils`).
+
+These are new and haven't been tested on many computers yet, especially network folders and CD ripping and recording on Linux. Please [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose) if something doesn't work.
+
+Updating from 0.1.5 or 0.1.6: press **Update now** when Disc Harbor says 0.1.7 is out (Windows and Linux).
+
+## What was new in 0.1.6
 
 - **Label maker.** A new **Label maker...** button on the recorder's tab makes printed labels for the disc in the recorder, so a mix you made yourself gets a label like a shop-bought album:
   - **J-cards** for the MiniDisc case: the cover on the front, "Artist - Album" on the spine and the track list on fold-out panels, in four common styles (standard, one or two fold-outs, front only).
@@ -10,8 +24,6 @@
 - **The Mac version is back.** GitHub has Macs to build on again, so there's a Mac download (`.dmg`, Apple silicon and Intel, macOS 11 or newer) for the first time since 0.1.2. LP2/LP4 on a Mac needs the free atracdenc encoder installed (see the Read me in the download).
 - **User guide.** There's now a full [user guide on the wiki](https://github.com/rjauk/disc-harbor/wiki), with a page for each part of Disc Harbor.
 - **"Recycle Bin" everywhere.** What Clean up library and deleting tracks set aside is now called Disc Harbor's Recycle Bin throughout, with **Empty Recycle Bin** to delete it for good.
-
-Updating from 0.1.5: press **Update now** when Disc Harbor says 0.1.6 is out (Windows and Linux).
 
 ## What was new in 0.1.5
 

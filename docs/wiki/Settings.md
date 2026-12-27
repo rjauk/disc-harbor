@@ -16,7 +16,7 @@ Disc Harbor remembers your music between runs.
 
 ## Ripping CDs
 
-(Windows only for now.) Where ripped CDs are saved (**Change...**), the **File names** pattern, the **Format** (FLAC or WAV), **Read every part of the CD twice to catch read errors**, **Also save the cover as a picture next to the tracks**, and **Eject the CD when ripping is done**. See [Ripping CDs](Ripping-CDs).
+(Windows and Linux for now.) Where ripped CDs are saved (**Change...**), the **File names** pattern, the **Format** (FLAC or WAV), **Read every part of the CD twice to catch read errors**, **Also save the cover as a picture next to the tracks**, and **Eject the CD when ripping is done**. See [Ripping CDs](Ripping-CDs).
 
 ## Track titles
 

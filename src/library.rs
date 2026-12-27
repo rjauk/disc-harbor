@@ -219,6 +219,10 @@ pub fn suggest_disc_title(tracks: &[&LibTrack]) -> Option<String> {
 #[serde(default)]
 pub struct Settings {
     pub folders: Vec<PathBuf>,
+    /// Music folders added by their network address (\\nas\music,
+    /// smb://nas/music): the address, and the folder it opened as. On Linux
+    /// the share is connected again from the address when it isn't there.
+    pub network: Vec<NetFolder>,
     /// Single files added with "Add files" or by dropping them on the window.
     pub files: Vec<PathBuf>,
     /// Optional path to an ATRAC3 encoder (e.g. atracdenc) for LP2/LP4.
@@ -281,6 +285,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             folders: Vec::new(),
+            network: Vec::new(),
             files: Vec::new(),
             encoder_path: String::new(),
             title_with_artist: true,
@@ -312,6 +317,16 @@ impl Default for Settings {
             update_skipped: String::new(),
         }
     }
+}
+
+/// A music folder on another computer or a NAS, added by its address.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct NetFolder {
+    /// As typed, tidied: "smb://nas/music/Albums" or "\\nas\music\Albums".
+    pub address: String,
+    /// Where it opened on this computer (one of `Settings::folders`).
+    pub path: PathBuf,
 }
 
 pub const DEFAULT_RIP_PATTERN: &str = "{albumartist}/{album}/{tracknumber} - {title}";
@@ -437,6 +452,11 @@ impl Settings {
 
 pub enum ScanMsg {
     Found(LibTrack),
+    /// How far it has got: music files found so far, of which read, and
+    /// the folder being looked through (None once all have been looked at).
+    Progress { found: usize, read: usize, folder: Option<String> },
+    /// A music folder that couldn't be opened (its tracks are kept as they were).
+    Unreachable(PathBuf),
     /// Finished: (tracks found, of which taken unchanged from the cache).
     Done(usize, usize),
 }
@@ -566,22 +586,6 @@ pub fn load_wma(path: &Path) -> Option<LibTrack> {
 /// out of the way, so My Music leaves them out.
 pub fn set_aside(p: &Path) -> bool {
     p.components().any(|c| c.as_os_str() == crate::cleanup::SET_ASIDE)
-}
-
-fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
-    if depth > 12 || set_aside(dir) {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for p in entries {
-        if p.is_dir() {
-            walk(&p, out, depth + 1);
-        } else if is_audio(&p) {
-            out.push(p);
-        }
-    }
 }
 
 /// A file name boiled down for matching: no track number in front, no
@@ -723,7 +727,9 @@ fn walk_skipping(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, skip: &[PathB
 
 pub fn load_file(path: &Path) -> Option<LibTrack> {
     let meta = audio::read_meta(path)?;
-    let atrac = audio::read_atrac_file(path).map(|(k, _)| k);
+    // Only the start of the file is read to tell ATRAC from plain WAV (a
+    // whole WAV read twice made scanning a network share crawl).
+    let atrac = audio::peek_atrac(path).map(|(k, _)| k);
     let (size, mtime) = stamp(path).unwrap_or((0, 0));
     Some(LibTrack {
         size,
@@ -750,47 +756,133 @@ pub fn load_file(path: &Path) -> Option<LibTrack> {
     })
 }
 
+/// Files read at once while scanning: a network share answers each file
+/// slowly, but answers several at a time.
+const SCAN_READERS: usize = 6;
+
 /// Scan folders (and single files) in the background, sending each track.
 /// Files whose size and modified time match `cached` are not opened again.
+///
+/// Files are read while the folders are still being looked through (by
+/// several readers at once), so tracks and progress show from the start
+/// even on a big, slow network share. A folder that can't be opened at all
+/// (a network share that isn't connected) keeps its tracks from `cached`
+/// instead of losing them, and is reported as `Unreachable`.
 pub fn scan(folders: Vec<PathBuf>, cached: Vec<LibTrack>, tx: Sender<ScanMsg>, ctx: eframe::egui::Context) {
     std::thread::spawn(move || {
-        let known: std::collections::HashMap<PathBuf, LibTrack> =
-            cached.into_iter().filter_map(|t| Some((t.path.clone()?, t))).collect();
-        let mut files = Vec::new();
-        for f in &folders {
-            if f.is_file() {
-                files.push(f.clone());
-            } else {
-                walk(f, &mut files, 0);
-            }
-        }
-        files.sort();
-        files.dedup();
-        let (mut count, mut reused) = (0, 0);
-        for (i, p) in files.iter().enumerate() {
-            // Tracks missing their album or artist are read again, in case
-            // a newer version of the tag reader finds them.
-            let hit = known.get(p).filter(|t| {
-                t.size > 0 && t.tags_v >= TAGS_VERSION && !t.album.is_empty() && !t.artist.is_empty() && stamp(p) == Some((t.size, t.mtime))
-            });
-            let track = match hit {
-                Some(t) => {
-                    reused += 1;
-                    Some(t.clone())
-                }
-                None => load_file(p),
-            };
-            if let Some(t) = track {
-                count += 1;
-                let _ = tx.send(ScanMsg::Found(t));
-            }
-            if i % 50 == 0 {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let known: std::collections::HashMap<PathBuf, LibTrack> = cached.into_iter().filter_map(|t| Some((t.path.clone()?, t))).collect();
+        let found = AtomicUsize::new(0);
+        let read = AtomicUsize::new(0);
+        let count = AtomicUsize::new(0);
+        let reused = AtomicUsize::new(0);
+        let last_note = std::sync::Mutex::new(std::time::Instant::now());
+        let note = |folder: Option<&Path>, force: bool| {
+            let mut last = last_note.lock().unwrap_or_else(|e| e.into_inner());
+            if force || last.elapsed().as_millis() >= 150 {
+                *last = std::time::Instant::now();
+                let folder = folder.map(|f| f.display().to_string());
+                let _ = tx.send(ScanMsg::Progress { found: found.load(Relaxed), read: read.load(Relaxed), folder });
                 ctx.request_repaint();
             }
-        }
-        let _ = tx.send(ScanMsg::Done(count, reused));
+        };
+        let (work_tx, work_rx) = std::sync::mpsc::channel::<PathBuf>();
+        let work_rx = std::sync::Mutex::new(work_rx);
+        std::thread::scope(|s| {
+            for _ in 0..SCAN_READERS {
+                s.spawn(|| loop {
+                    let next = work_rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok(p) = next else { break };
+                    // Tracks missing their album or artist are read again, in
+                    // case a newer version of the tag reader finds them.
+                    let hit = known.get(&p).filter(|t| {
+                        t.size > 0 && t.tags_v >= TAGS_VERSION && !t.album.is_empty() && !t.artist.is_empty() && stamp(&p) == Some((t.size, t.mtime))
+                    });
+                    let track = match hit {
+                        Some(t) => {
+                            reused.fetch_add(1, Relaxed);
+                            Some(t.clone())
+                        }
+                        None => load_file(&p),
+                    };
+                    read.fetch_add(1, Relaxed);
+                    if let Some(t) = track {
+                        count.fetch_add(1, Relaxed);
+                        let _ = tx.send(ScanMsg::Found(t));
+                    }
+                    note(None, false);
+                });
+            }
+            let mut queued = std::collections::HashSet::new();
+            let add = |queued: &mut std::collections::HashSet<PathBuf>, p: PathBuf| {
+                if queued.insert(p.clone()) {
+                    found.fetch_add(1, Relaxed);
+                    let _ = work_tx.send(p);
+                }
+            };
+            for f in &folders {
+                // A single file (added with "Add files"): read it if it's still there.
+                if is_audio(f) {
+                    if f.is_file() {
+                        add(&mut queued, f.clone());
+                    }
+                    continue;
+                }
+                // A folder that can't be read at all (a network share that
+                // isn't connected): keep what it had.
+                if std::fs::read_dir(f).is_err() {
+                    let _ = tx.send(ScanMsg::Unreachable(f.clone()));
+                    for t in known.values().filter(|t| t.path.as_deref().is_some_and(|p| p.starts_with(f))) {
+                        if queued.insert(t.path.clone().unwrap_or_default()) {
+                            reused.fetch_add(1, Relaxed);
+                            count.fetch_add(1, Relaxed);
+                            let _ = tx.send(ScanMsg::Found(t.clone()));
+                        }
+                    }
+                    continue;
+                }
+                walk_each(f, 0, &mut |p| add(&mut queued, p), &mut |d| note(Some(d), false));
+            }
+            drop(work_tx);
+        });
+        note(None, true);
+        let _ = tx.send(ScanMsg::Done(count.load(Relaxed), reused.load(Relaxed)));
         ctx.request_repaint();
     });
+}
+
+/// Look through a folder and the folders inside it, handing over each
+/// music file as it is found and saying which folder is being looked in.
+/// Uses what the folder listing already says (file or folder) where it
+/// can, so a slow network share isn't asked about every file again.
+fn walk_each(dir: &Path, depth: usize, file: &mut dyn FnMut(PathBuf), folder: &mut dyn FnMut(&Path)) {
+    if depth > 12 || set_aside(dir) {
+        return;
+    }
+    folder(dir);
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<(PathBuf, Option<bool>)> = entries
+        .flatten()
+        .map(|e| {
+            let is_dir = e.file_type().ok().and_then(|t| if t.is_symlink() { None } else { Some(t.is_dir()) });
+            (e.path(), is_dir)
+        })
+        .collect();
+    entries.sort();
+    for (p, is_dir) in entries {
+        // NAS housekeeping folders (thumbnails, recycle bins, snapshots).
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if name.starts_with('@') || name.starts_with("#recycle") || name == "#snapshot" || name == ".AppleDouble" || name.starts_with("._") {
+            continue;
+        }
+        // Not known (a link): ask, following the link.
+        let is_dir = is_dir.unwrap_or_else(|| p.is_dir());
+        if is_dir {
+            walk_each(&p, depth + 1, file, folder);
+        } else if is_audio(&p) {
+            file(p);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1449,8 +1541,33 @@ mod tests {
             match rx.recv().unwrap() {
                 ScanMsg::Found(t) => found.push(t),
                 ScanMsg::Done(_, reused) => return (found, reused),
+                _ => {}
             }
         }
+    }
+
+    /// A music folder that can't be opened (a network share that isn't
+    /// connected) keeps its tracks; music in folders inside folders is
+    /// found; NAS housekeeping folders are left out.
+    #[test]
+    fn an_unreachable_folder_keeps_its_tracks() {
+        let base = std::env::temp_dir().join(format!("dh-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let gone = base.join("nas-not-connected");
+        let cached = vec![LibTrack { path: Some(gone.join("a.mp3")), title: "A".into(), artist: "X".into(), album: "Y".into(), ..sample_tracks()[0].clone() }];
+        let (found, reused) = run_scan(&gone, cached);
+        assert_eq!(found.len(), 1);
+        assert_eq!(reused, 1);
+        // Housekeeping folders aren't looked into.
+        let here = base.join("music");
+        std::fs::create_dir_all(here.join("@eaDir").join("x")).unwrap();
+        std::fs::create_dir_all(here.join("Artist").join("Album")).unwrap();
+        let mut files = Vec::new();
+        std::fs::write(here.join("@eaDir").join("x").join("t.mp3"), b"").unwrap();
+        std::fs::write(here.join("Artist").join("Album").join("01.mp3"), b"").unwrap();
+        walk_each(&here, 0, &mut |p| files.push(p), &mut |_| {});
+        assert_eq!(files, vec![here.join("Artist").join("Album").join("01.mp3")]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

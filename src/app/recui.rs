@@ -64,6 +64,8 @@ pub(super) struct RecWin {
     rec: Option<Recorder>,
     hold: [f32; 2],
     clipped: bool,
+    /// The open input's own volume in the sound server (Linux), percent.
+    in_volume: Option<u32>,
     last_shown: Instant,
     open_error: Option<String>,
     find_album: String,
@@ -111,6 +113,7 @@ impl RecWin {
             rec: None,
             hold: [0.0; 2],
             clipped: false,
+            in_volume: None,
             last_shown: Instant::now(),
             open_error: None,
             find_album: String::new(),
@@ -498,9 +501,11 @@ impl App {
                     }
                 }
                 self.rec.open_error = None;
+                self.rec.in_volume = r.input_volume();
                 self.rec.rec = Some(r);
             }
-            Err(e) => self.rec.open_error = Some(format!("{e}. If Windows blocks it: Settings › Privacy & security › Microphone › let desktop apps use it.")),
+            Err(e) if cfg!(windows) => self.rec.open_error = Some(format!("{e}. If Windows blocks it: Settings › Privacy & security › Microphone › let desktop apps use it.")),
+            Err(e) => self.rec.open_error = Some(format!("{e}.")),
         }
     }
 

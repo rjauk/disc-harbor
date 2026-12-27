@@ -1,6 +1,6 @@
 [package]
 name = "disc-harbor"
-version = "0.1.6"
+version = "0.1.7"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/rjauk/disc-harbor"
 readme = "README.md"
@@ -62,10 +62,15 @@ windows-sys = { version = "0.59", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_Security",
+    "Win32_NetworkManagement_WNet",
 ] }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 ureq = { version = "2", features = ["json"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Talking to the CD drive (/dev/sr0) for ripping.
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = { version = "0.30.13", default-features = false }

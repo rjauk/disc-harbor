@@ -102,10 +102,15 @@ Everything ends up in the `dist` folder.
 
 LP2/LP4's encoder (atracdenc) comes with the Windows and Linux versions;
 on a Mac the person installs it themselves (the Read me says how).
-Ripping CDs, recording another app's sound, the USB driver set-up and
-installing from inside the app are Windows-only. Writing to Hi-MD discs
-works on Windows and Linux (on a Mac, only "MP3 as is"). **Update now**
-works on Windows and Linux. Everything else is the same everywhere.
+Recording one app's sound, the USB driver set-up and installing from
+inside the app are Windows-only. Ripping CDs (Linux: /dev/sr0, which
+desktop users may read), writing to Hi-MD discs, **Update now** and
+connecting to network folders by address work on Windows and Linux (on a
+Mac, Hi-MD writing is only "MP3 as is" and a share is connected in Finder
+first). On Linux, recording goes through the desktop's sound server
+(PipeWire or PulseAudio) with `pactl` and `parec` from `pulseaudio-utils`,
+and network folders are connected with GVFS (`gio`, as the file manager
+does). Everything else is the same everywhere.
 
 ## The Hi-MD writer ships alongside
 

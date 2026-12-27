@@ -6,10 +6,11 @@
 
 ## 1. Choose what to record from
 
-- **Record from**: a line-in, microphone or USB turntable or deck. On Windows you can also choose an app (as in Windows' Volume Mixer), or everything the speakers play.
+- **Record from**: a line-in, microphone or USB turntable or deck. You can also record everything the speakers play, and on Windows one app (as in Windows' Volume Mixer).
 - **Look again** after plugging in a USB turntable or deck, or after starting an app playing.
 - **Hear it through the speakers** plays the input through this computer while it records.
-- **Sound settings** (Windows) opens Windows' recording settings, to set the input's level.
+- **Sound settings** opens the computer's recording settings (on Windows, Windows' recording settings; on Linux, the desktop's sound settings), to set the input's level.
+- **Input volume** (Linux): the input's own volume, as in the desktop's sound settings. On Linux each input and connector (such as Line In and Microphone) is listed separately. Recording on Linux uses `pactl` and `parec` from `pulseaudio-utils`; if they're missing, Disc Harbor says so.
 - **Level**: play the loudest part. It should reach the amber, never the red. If it says "Too loud", turn the level down.
 
 When recording an app, keep its volume up: a quiet app records quietly. When recording everything the speakers play, turn notification sounds off.

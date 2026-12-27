@@ -24,9 +24,20 @@ pub struct Release {
     pub has_cover: bool,
 }
 
+/// The year of a release date ("2001-05-02", "2001"), the way SonicStage's
+/// MusicID link reads one (SsMidAccess.dll, 0x1001164b): the number at the
+/// start of the text, or nothing when there's no number.
+pub fn year_of(date: &str) -> String {
+    let digits: String = date.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+    match digits.parse::<u32>() {
+        Ok(y) if y > 0 => y.to_string(),
+        _ => String::new(),
+    }
+}
+
 impl Release {
     pub fn year(&self) -> String {
-        self.date.chars().take(4).collect()
+        year_of(&self.date)
     }
 
     /// One line for a picker: "Album — Artist (2007, GB)".
@@ -296,7 +307,7 @@ pub fn parse_album_match(v: &Value, secs_here: f64, title_fit: &dyn Fn(&str) -> 
                 artist: artist.clone(),
                 title: title.to_string(),
                 track: number,
-                year: date.chars().take(4).collect(),
+                year: year_of(&date),
                 secs,
                 release_id: r["id"].as_str().unwrap_or("").to_string(),
             };
@@ -424,7 +435,7 @@ pub fn parse_cover_candidates(v: &Value, title_fits: &dyn Fn(&str) -> bool, same
             _ => 3,
         };
         let date = g["first-release-date"].as_str().unwrap_or("").to_string();
-        let m = CoverMatch { group_id: g["id"].as_str().unwrap_or("").to_string(), title: title.to_string(), artist, year: date.chars().take(4).collect() };
+        let m = CoverMatch { group_id: g["id"].as_str().unwrap_or("").to_string(), title: title.to_string(), artist, year: year_of(&date) };
         if !m.group_id.is_empty() {
             found.push(((rank, date.is_empty(), date), m));
         }
@@ -472,7 +483,7 @@ impl FoundRelease {
     /// One line for a picker: "Album — Artist (Cassette, 1987, GB, 10 tracks)".
     pub fn label(&self) -> String {
         let mut extra: Vec<String> = Vec::new();
-        for s in [&self.format, &self.date.chars().take(4).collect::<String>(), &self.country] {
+        for s in [&self.format, &year_of(&self.date), &self.country] {
             if !s.is_empty() {
                 extra.push(s.clone());
             }
@@ -619,6 +630,15 @@ pub fn parse_release_details(v: &Value) -> ReleaseInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_year_is_the_number_a_date_starts_with() {
+        assert_eq!(year_of("2001-05-02"), "2001");
+        assert_eq!(year_of("1979"), "1979");
+        assert_eq!(year_of(""), "");
+        assert_eq!(year_of("unknown"), "");
+        assert_eq!(year_of(" 1985?"), "1985");
+    }
 
     #[test]
     fn reads_album_editions_and_their_sides() {

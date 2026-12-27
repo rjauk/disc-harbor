@@ -18,6 +18,15 @@ impl App {
     pub(super) fn label_picture(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.jcard.label.show_cover, RichText::new("Picture").strong());
         self.jcard_picture_row(ui);
+        let l = &mut self.jcard.label;
+        ui.add_enabled_ui(l.show_cover, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut l.whole_picture, false, "Fill the label")
+                    .on_hover_text("The picture is enlarged to cover the whole label, so a little is cut off its top and bottom (or sides)");
+                ui.radio_value(&mut l.whole_picture, true, "Fill, whole picture")
+                    .on_hover_text("The whole picture, nothing cut off (lettering at its edges stays), with the gaps around it filled by its own edges, softly blurred so it blends in");
+            });
+        });
         ui.add_space(8.0);
         ui.label(RichText::new("Album and artist").strong());
         self.jcard_names(ui);
@@ -153,5 +162,8 @@ impl App {
         if !printed.is_empty() {
             caption(px + uw / 2.0, "as printed, to cut out");
         }
+        // Over the label on the disc, while the cover is being looked for.
+        let disc = Rect::from_min_size(origin, Vec2::new(dw * scale, dh * scale));
+        self.looking_badge(ui, disc);
     }
 }

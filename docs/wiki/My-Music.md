@@ -7,6 +7,7 @@ My Music, on the left of the window, is your music library. Until you add your o
 Open the **Add** tab, then **Files and Folders**:
 
 - **Add folder**: choose the folder your music is in (for example your music drive). Everything in it, and in the folders inside it, shows in My Music.
+- **Add network folder** (Windows and Linux): music on a NAS or another computer. Type its address (for example `smb://nas/music` or `\\nas\music`), and a user name and password if the share asks for them, then press **Connect**. Disc Harbor connects again after a restart. The password is only used to connect and isn't saved. On a Mac, connect to the share in Finder first, then use **Add folder**.
 - **Add files**: add single music files that aren't in a music folder. You can also drag files onto the window.
 - **Remove** next to a folder stops showing it in My Music. Nothing is deleted.
 
@@ -16,7 +17,7 @@ The **Add** tab also has [Rip a CD](Ripping-CDs) and [Line in](Recording-records
 
 ## The saved library and Rescan
 
-Disc Harbor remembers your music between runs, so it opens with the list ready without reading your folders again. Press **Rescan** after adding new music: it only reads files that are new or changed. A reminder appears when the last rescan is getting old (how old is set in [Settings](Settings)). **Settings › Saved library › Re-read all music** forgets the saved list and reads every file's tags again.
+Disc Harbor remembers your music between runs, so it opens with the list ready without reading your folders again. Press **Rescan** after adding new music: it only reads files that are new or changed. Tracks show up as they're found, with the folder being looked in; **Stop** ends a rescan (for example if a network share has stopped answering) and keeps the list as it was. A reminder appears when the last rescan is getting old (how old is set in [Settings](Settings)). **Settings › Saved library › Re-read all music** forgets the saved list and reads every file's tags again.
 
 ## Browsing: four views
 
@@ -46,6 +47,7 @@ Right-click a track, album or artist for:
 
 - **Listen** / **Pause**
 - **Send to the disc**, **Select album**, **Send album to the disc**
+- **Label maker for this album...** (on an album's name; in Cover Art, on its title or front cover): print a J-card or disc label for the album, filled in from its tags (see [Label maker](Label-maker))
 - **Edit tags...** (see [Editing tags](Editing-tags))
 - **Open file location**: show the file in your file browser
 - **Delete...**: take the track or album out of My Music. The files are moved into Disc Harbor's Recycle Bin, not deleted, so it can be undone (see [Clean up library](Clean-up-library#the-recycle-bin)).

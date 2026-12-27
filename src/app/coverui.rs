@@ -133,6 +133,7 @@ impl App {
         let mut drag_start = false;
         let mut send_group: Option<Vec<usize>> = None;
         let mut select_group: Option<Vec<usize>> = None;
+        let mut label_album: Option<(Vec<usize>, String)> = None;
         let mods = ui.input(|i| i.modifiers);
 
         ui.horizontal_top(|ui| {
@@ -222,7 +223,19 @@ impl App {
                     }
                 }
             }
-            resp.on_hover_text("Scroll, drag or use the arrow keys to look through your albums; click a cover to bring it forward");
+            // Right-click the front cover: the same menu as the album's title.
+            let front_cover = placed.iter().find(|pl| pl.k == sel).map(|pl| pl.quad);
+            let on_front = resp.interact_pointer_pos().or(resp.hover_pos()).zip(front_cover).is_some_and(|(pt, q)| inside(&q, pt));
+            let resp = resp.on_hover_text("Scroll, drag or use the arrow keys to look through your albums; click a cover to bring it forward; right-click the front one to make a label for it");
+            if on_front || resp.context_menu_opened() {
+                resp.context_menu(|ui| {
+                    let g = &groups[shown[sel]];
+                    if ui.button("Label maker for this album...").clicked() {
+                        label_album = Some((g.albums[0].tracks.clone(), g.name.clone()));
+                        ui.close();
+                    }
+                });
+            }
 
             // ---- The chosen album's tracks.
             ui.add_space(8.0);
@@ -232,7 +245,17 @@ impl App {
                 let tracks: Vec<usize> = album.tracks.clone();
                 // Numbers from the file names when those set the album's order.
                 let file_nos = library::file_order(&self.library, &tracks);
-                ui.add(egui::Label::new(RichText::new(&g.name).size(18.0).strong().color(TEXT)).wrap());
+                let title = ui.add(egui::Label::new(RichText::new(&g.name).size(18.0).strong().color(TEXT)).wrap().sense(Sense::click()));
+                title.context_menu(|ui| {
+                    if ui
+                        .button("Label maker for this album...")
+                        .on_hover_text("Make a J-card and disc labels for this album, filled in from its tags: the album, artist, track list, times and cover")
+                        .clicked()
+                    {
+                        label_album = Some((tracks.clone(), g.name.clone()));
+                        ui.close();
+                    }
+                });
                 ui.label(RichText::new(&album.name).size(13.0).color(AMBER));
                 let plural = if tracks.len() == 1 { "" } else { "s" };
                 ui.label(RichText::new(format!("{} track{plural} · {}", tracks.len(), fmt_time(album.secs))).size(11.5).color(DIM));
@@ -355,6 +378,9 @@ impl App {
         if let Some(tracks) = send_group {
             self.lib_sel = tracks.into_iter().collect();
             self.send_selected();
+        }
+        if let Some((tracks, name)) = label_album {
+            self.open_jcard_for_album(&tracks, &name);
         }
         if let Some(i) = clicked {
             if mods.shift {

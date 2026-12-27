@@ -1,8 +1,9 @@
 //! Reading audio CDs: the drives, a disc's track list (TOC), CD-Text and the
 //! audio itself, read twice and compared so read errors are caught.
 //!
-//! Windows only for now (the drive is opened as \\.\X: and asked with
-//! DeviceIoControl); other systems get a clear message.
+//! Windows (the drive is opened as \\.\X: and asked with DeviceIoControl)
+//! and Linux (/dev/sr0, asked with the kernel's CD-ROM requests); other
+//! systems get a clear message.
 
 use sha1::{Digest, Sha1};
 
@@ -340,30 +341,286 @@ mod win {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Linux: the drive is /dev/sr0 (sr1...), asked with the kernel's CD-ROM
+// requests (the same ones cdparanoia and the CD players use). The disc's
+// CD-Text comes from a READ TOC command sent straight to the drive.
+
+#[cfg(target_os = "linux")]
+mod lin {
+    use super::*;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const CDROMREADTOCHDR: libc::c_ulong = 0x5305;
+    const CDROMREADTOCENTRY: libc::c_ulong = 0x5306;
+    const CDROMREADAUDIO: libc::c_ulong = 0x530e;
+    const CDROMEJECT: libc::c_ulong = 0x5309;
+    const CDROM_DRIVE_STATUS: libc::c_ulong = 0x5326;
+    const CDROM_LOCKDOOR: libc::c_ulong = 0x5329;
+    const SG_IO: libc::c_ulong = 0x2285;
+    const CDROM_LBA: u8 = 0x01;
+    const CDROM_LEADOUT: u8 = 0xAA;
+    const CDS_NO_DISC: libc::c_int = 1;
+    const CDS_TRAY_OPEN: libc::c_int = 2;
+    const CDS_DRIVE_NOT_READY: libc::c_int = 3;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct TocHeader {
+        first: u8,
+        last: u8,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct TocEntry {
+        track: u8,
+        /// Low nibble: ADR; high nibble: control (bit 2 = data track).
+        adr_ctrl: u8,
+        format: u8,
+        /// With CDROM_LBA: the track's first sector.
+        lba: i32,
+        datamode: u8,
+    }
+
+    #[repr(C)]
+    struct ReadAudio {
+        lba: i32,
+        addr_format: u8,
+        nframes: libc::c_int,
+        buf: *mut u8,
+    }
+
+    #[repr(C)]
+    struct SgIoHdr {
+        interface_id: libc::c_int,
+        dxfer_direction: libc::c_int,
+        cmd_len: u8,
+        mx_sb_len: u8,
+        iovec_count: u16,
+        dxfer_len: libc::c_uint,
+        dxferp: *mut libc::c_void,
+        cmdp: *const u8,
+        sbp: *mut u8,
+        timeout: libc::c_uint,
+        flags: libc::c_uint,
+        pack_id: libc::c_int,
+        usr_ptr: *mut libc::c_void,
+        status: u8,
+        masked_status: u8,
+        msg_status: u8,
+        sb_len_wr: u8,
+        host_status: u16,
+        driver_status: u16,
+        resid: libc::c_int,
+        duration: libc::c_uint,
+        info: libc::c_uint,
+    }
+
+    pub struct Drive(std::fs::File);
+
+    impl Drive {
+        pub fn open(dev: &str) -> Result<Self, String> {
+            // Non-blocking, so an empty drive still opens (and can say so).
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(dev)
+                .map(Drive)
+                .map_err(|e| match e.raw_os_error() {
+                    Some(libc::EACCES) | Some(libc::EPERM) => format!("Linux won't let Disc Harbor read {dev}: add yourself to the \"cdrom\" group (sudo usermod -aG cdrom $USER), then log out and back in"),
+                    Some(libc::ENOMEDIUM) => "There's no disc in the drive".to_string(),
+                    _ => format!("Couldn't open the drive {dev} ({e})"),
+                })
+        }
+
+        fn ioctl<T>(&self, req: libc::c_ulong, arg: *mut T) -> Result<libc::c_int, std::io::Error> {
+            let r = unsafe { libc::ioctl(self.0.as_raw_fd(), req as _, arg) };
+            if r < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(r)
+            }
+        }
+
+        pub fn toc(&self) -> Result<Toc, String> {
+            let status = unsafe { libc::ioctl(self.0.as_raw_fd(), CDROM_DRIVE_STATUS as _, libc::c_long::from(i32::MAX)) };
+            match status {
+                CDS_NO_DISC => return Err("There's no disc in the drive".into()),
+                CDS_TRAY_OPEN => return Err("The drive's tray is open: put a CD in and close it".into()),
+                CDS_DRIVE_NOT_READY => return Err("The disc is still spinning up: press Look again in a moment".into()),
+                _ => {}
+            }
+            let mut h = TocHeader::default();
+            self.ioctl(CDROMREADTOCHDR, &mut h).map_err(|e| match e.raw_os_error() {
+                Some(libc::ENOMEDIUM) => "There's no disc in the drive".to_string(),
+                _ => format!("Couldn't read the disc's track list ({e})"),
+            })?;
+            if h.first == 0 || h.last < h.first {
+                return Err("This doesn't look like an audio CD".into());
+            }
+            let entry = |track: u8| -> Result<TocEntry, String> {
+                let mut e = TocEntry { track, format: CDROM_LBA, ..Default::default() };
+                self.ioctl(CDROMREADTOCENTRY, &mut e).map_err(|err| format!("Couldn't read the disc's track list ({err})"))?;
+                Ok(e)
+            };
+            let mut tracks = Vec::new();
+            for n in h.first..=h.last {
+                let e = entry(n)?;
+                let control = e.adr_ctrl >> 4;
+                tracks.push(TocTrack { number: n, start: e.lba.max(0) as u32, audio: control & 0x04 == 0 });
+            }
+            let leadout = entry(CDROM_LEADOUT)?.lba.max(0) as u32;
+            if !tracks.iter().any(|t| t.audio) {
+                return Err("This disc has no audio tracks (it's a data disc)".into());
+            }
+            Ok(Toc { tracks, leadout })
+        }
+
+        /// A command sent straight to the drive, reading `out.len()` bytes.
+        fn command(&self, cdb: &[u8], out: &mut [u8]) -> Option<usize> {
+            let mut sense = [0u8; 32];
+            let mut hdr = SgIoHdr {
+                interface_id: b'S' as libc::c_int,
+                dxfer_direction: -3, // from the drive
+                cmd_len: cdb.len() as u8,
+                mx_sb_len: sense.len() as u8,
+                iovec_count: 0,
+                dxfer_len: out.len() as libc::c_uint,
+                dxferp: out.as_mut_ptr() as *mut _,
+                cmdp: cdb.as_ptr(),
+                sbp: sense.as_mut_ptr(),
+                timeout: 10_000,
+                flags: 0,
+                pack_id: 0,
+                usr_ptr: std::ptr::null_mut(),
+                status: 0,
+                masked_status: 0,
+                msg_status: 0,
+                sb_len_wr: 0,
+                host_status: 0,
+                driver_status: 0,
+                resid: 0,
+                duration: 0,
+                info: 0,
+            };
+            self.ioctl(SG_IO, &mut hdr).ok()?;
+            if hdr.status != 0 || hdr.host_status != 0 || (hdr.driver_status & 0x0f) != 0 {
+                return None;
+            }
+            Some(out.len().saturating_sub(hdr.resid.max(0) as usize))
+        }
+
+        pub fn cd_text(&self) -> Option<CdText> {
+            // READ TOC/PMA/ATIP, format 5 (CD-Text).
+            let mut buf = vec![0u8; 0x8000];
+            let len = buf.len() as u16;
+            let cdb = [0x43u8, 0x00, 0x05, 0, 0, 0, 0, (len >> 8) as u8, len as u8, 0];
+            let n = self.command(&cdb, &mut buf)?;
+            if n < 4 {
+                return None;
+            }
+            let len = (u16::from_be_bytes([buf[0], buf[1]]) as usize + 2).min(n);
+            parse_cd_text(&buf[4..len])
+        }
+
+        /// Read `count` sectors of audio starting at `lba`.
+        pub fn read(&self, lba: u32, count: u32) -> Result<Vec<u8>, std::io::Error> {
+            let mut out = vec![0u8; count as usize * SECTOR_BYTES];
+            let mut req = ReadAudio { lba: lba as i32, addr_format: CDROM_LBA, nframes: count as libc::c_int, buf: out.as_mut_ptr() };
+            self.ioctl(CDROMREADAUDIO, &mut req)?;
+            Ok(out)
+        }
+
+        pub fn eject(&self) -> Result<(), String> {
+            // Some desktops lock the tray while a disc is in; unlock it first.
+            let _ = unsafe { libc::ioctl(self.0.as_raw_fd(), CDROM_LOCKDOOR as _, 0 as libc::c_long) };
+            self.ioctl(CDROMEJECT, std::ptr::null_mut::<u8>()).map(|_| ()).map_err(|e| format!("Couldn't eject ({e})"))
+        }
+    }
+
+    fn sys_text(dev: &str, what: &str) -> String {
+        std::fs::read_to_string(format!("/sys/block/{dev}/device/{what}")).map(|s| s.trim().to_string()).unwrap_or_default()
+    }
+
+    /// The requests' layouts match the kernel's (linux/cdrom.h, scsi/sg.h).
+    #[test]
+    fn request_layouts_match_the_kernel() {
+        use std::mem::{offset_of, size_of};
+        assert_eq!(size_of::<TocEntry>(), 12);
+        assert_eq!(offset_of!(TocEntry, lba), 4);
+        assert_eq!(offset_of!(ReadAudio, nframes), 4 + 4);
+        if size_of::<usize>() == 8 {
+            assert_eq!(size_of::<ReadAudio>(), 24);
+            assert_eq!(size_of::<SgIoHdr>(), 88);
+        }
+    }
+
+    pub fn drives() -> Vec<CdDrive> {
+        let mut names: Vec<String> = std::fs::read_dir("/sys/block")
+            .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with("sr")).collect())
+            .unwrap_or_default();
+        names.sort_by_key(|n| n[2..].parse::<u32>().unwrap_or(0));
+        names
+            .into_iter()
+            // Sony's own players that show up as a drive aren't CD drives.
+            .filter(|n| !super::atrac_audio_device(&sys_text(n, "vendor"), &sys_text(n, "model")))
+            .map(|n| {
+                let product = format!("{} {}", sys_text(&n, "vendor"), sys_text(&n, "model")).split_whitespace().collect::<Vec<_>>().join(" ");
+                let letter = format!("/dev/{n}");
+                let name = if product.is_empty() { format!("CD drive ({letter})") } else { format!("{product} ({letter})") };
+                CdDrive { letter, name }
+            })
+            .collect()
+    }
+}
+
+/// A Sony "ATRAC Audio Device" (a player that shows up as a drive, not a
+/// CD drive), from the drive's own identification: SonicStage's device
+/// monitor (SSAAD.exe, 0x404ec0) asks the drive (SCSI INQUIRY, 56 bytes)
+/// and takes it as one when the maker (bytes 8-15, NULs read as spaces) is
+/// "Sony" and the product (bytes 16-31) starts with ATRACHD1, ATRACAD1 or
+/// ATRACAD2, ignoring case.
+#[allow(dead_code)]
+pub fn atrac_audio_device(vendor: &str, product: &str) -> bool {
+    let vendor = vendor.replace('\0', " ");
+    let product: String = product.replace('\0', " ").chars().take(8).collect();
+    vendor.trim().eq_ignore_ascii_case("Sony") && ["ATRACHD1", "ATRACAD1", "ATRACAD2"].iter().any(|p| product.eq_ignore_ascii_case(p))
+}
+
+#[cfg(target_os = "windows")]
+use win as sys;
+#[cfg(target_os = "linux")]
+use lin as sys;
+
 /// The CD / DVD drives on this computer.
 pub fn drives() -> Vec<CdDrive> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
-        win::drives()
+        sys::drives()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         Vec::new()
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-const NOT_HERE: &str = "Ripping CDs works on Windows for now";
+/// Ripping CDs works here.
+pub const SUPPORTED: bool = cfg!(any(target_os = "windows", target_os = "linux"));
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+const NOT_HERE: &str = "Ripping CDs works on Windows and Linux for now";
 
 /// The disc's track list and, if the disc has them, its CD-Text titles.
 pub fn read_disc(letter: &str) -> Result<(Toc, Option<CdText>), String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
-        let d = win::Drive::open(letter)?;
+        let d = sys::Drive::open(letter)?;
         let toc = d.toc()?;
         Ok((toc, d.cd_text()))
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = letter;
         Err(NOT_HERE.into())
@@ -371,11 +628,11 @@ pub fn read_disc(letter: &str) -> Result<(Toc, Option<CdText>), String> {
 }
 
 pub fn eject(letter: &str) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
-        win::Drive::open(letter)?.eject()
+        sys::Drive::open(letter)?.eject()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = letter;
         Err(NOT_HERE.into())
@@ -389,9 +646,9 @@ const CHUNK: u32 = 20;
 /// whole track is read twice and compared; stretches that differ are read
 /// again until two reads agree. `progress(0..1)`; `cancelled()` stops it.
 pub fn rip_track(letter: &str, start: u32, count: u32, verify: bool, progress: &mut dyn FnMut(&str, f32), cancelled: &dyn Fn() -> bool) -> Result<(Vec<i16>, ReadReport), String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
-        let d = win::Drive::open(letter)?;
+        let d = sys::Drive::open(letter)?;
         let read = |lba: u32, n: u32| -> Result<Vec<u8>, String> {
             // A failed read is tried again a few times before giving up.
             let mut last = String::new();
@@ -443,7 +700,7 @@ pub fn rip_track(letter: &str, start: u32, count: u32, verify: bool, progress: &
         let samples = first.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
         Ok((samples, report))
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (letter, start, count, verify, progress, cancelled);
         Err(NOT_HERE.into())
@@ -528,6 +785,14 @@ mod tests {
         let t = parse_cd_text(&packs).unwrap();
         assert_eq!(t.album, "Album");
         assert_eq!(&t.titles[1..3], &["One".to_string(), "Two".to_string()]);
+    }
+
+    #[test]
+    fn sony_players_are_told_from_cd_drives() {
+        assert!(atrac_audio_device("Sony    ", "ATRACAD1        "));
+        assert!(atrac_audio_device("SONY", "atrachd1"));
+        assert!(!atrac_audio_device("Sony", "DVD RW DRU-870S"));
+        assert!(!atrac_audio_device("ASUS", "ATRACAD1"));
     }
 
     #[test]

@@ -8,6 +8,9 @@ pub(in crate::app) const INTRO: &str = "Record a record, a tape or any other pla
 /// How to set the level (a tip on the meter).
 const LEVEL_TIP: &str = "Play the loudest part: it should reach the amber, never the red.";
 
+/// What the input volume slider does (Linux).
+const IN_VOLUME_TIP: &str = "The input's own volume on this computer (the same one as in the desktop's sound settings). 100% records the line-in as it comes; turn it down if the meter reaches the red.";
+
 /// What naming the album does (a tip on "What are you playing?").
 const ALBUM_TIP: &str = "Say which album it is and the tracks are cut to its track lengths and named for you. Not sure? Leave it empty: the tracks are cut at the gaps and can be named by their sound after recording.";
 
@@ -140,7 +143,7 @@ impl App {
                         let label = if s.active { format!("{}   ·  playing now", s.label) } else { s.label.clone() };
                         ui.selectable_value(&mut pick, s.key.clone(), label);
                     }
-                    if !self.rec.inputs.iter().any(|s| s.kind == record::SourceKind::App) {
+                    if cfg!(windows) && !self.rec.inputs.iter().any(|s| s.kind == record::SourceKind::App) {
                         ui.separator();
                         ui.label(RichText::new("No apps have played sound yet: start one playing, then Look again").size(11.0).color(DIM));
                     }
@@ -179,8 +182,12 @@ impl App {
                     }
                 }
             }
-            if ui.small_button("Sound settings").on_hover_text("Windows' recording settings: the input's level, and which input is which").clicked() && !self.rec.preview {
+            let settings_tip = if cfg!(windows) { "Windows' recording settings: the input's level, and which input is which" } else { "The desktop's sound settings: the inputs, their levels and connectors" };
+            if ui.small_button("Sound settings").on_hover_text(settings_tip).clicked() && !self.rec.preview {
+                #[cfg(windows)]
                 let _ = std::process::Command::new("control").arg("mmsys.cpl,,1").spawn();
+                #[cfg(target_os = "linux")]
+                crate::pulse::open_settings();
             }
         });
         if changed {
@@ -188,6 +195,11 @@ impl App {
         }
         if let Some(e) = &self.rec.open_error {
             ui.label(RichText::new(e).size(12.0).color(RED));
+        }
+        if !self.rec.preview {
+            if let Some(tip) = record::missing_tools_hint() {
+                ui.label(RichText::new(tip).size(11.5).color(AMBER));
+            }
         }
         // The level meter: the loudest since last time, falling back slowly.
         let (peak, clipped) = match &self.rec.rec {
@@ -239,6 +251,19 @@ impl App {
                 info(ui, LEVEL_TIP);
             }
         });
+        // Linux: the input's own volume in the sound server, so a line-in
+        // that comes in too loud can be turned down right here.
+        if let (Some(mut v), Some(r)) = (self.rec.in_volume, self.rec.rec.as_ref()) {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Input volume").color(DIM)).on_hover_text(IN_VOLUME_TIP);
+                let resp = ui.add(egui::Slider::new(&mut v, 0..=150).suffix("%")).on_hover_text(IN_VOLUME_TIP);
+                if resp.changed() {
+                    r.set_input_volume(v);
+                    self.rec.in_volume = Some(v);
+                }
+                info(ui, IN_VOLUME_TIP);
+            });
+        }
     }
 
     fn rec_album_section(&mut self, ui: &mut egui::Ui, busy: bool) {

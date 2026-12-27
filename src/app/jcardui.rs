@@ -18,6 +18,8 @@ const SHARP: u32 = 800;
 
 /// News from looking for a cover.
 enum CoverNews {
+    /// What it's doing now (shown beside the spinner).
+    Step(String),
     Found(Vec<u8>, String),
     NotFound(String),
 }
@@ -70,6 +72,9 @@ pub(super) struct JCardUi {
     /// preview matches the print).
     pub(super) calib: HashMap<(String, bool), f32>,
     looking: Option<Receiver<CoverNews>>,
+    /// While looking: what it's doing, and since when.
+    look_step: String,
+    look_since: Option<std::time::Instant>,
     pub(super) note: Option<(Color32, String)>,
     part: Part,
     copies: u32,
@@ -85,6 +90,9 @@ pub(super) struct JCardUi {
     sheet_note: Option<(Color32, String)>,
     /// For screenshots: open the card once the demo disc has been read.
     pub(super) preview_pending: Option<String>,
+    /// Opened from an album in My Music: its name and artist from the tags
+    /// (else it was filled in from the disc in the recorder).
+    from_album: Option<(String, String)>,
 }
 
 impl JCardUi {
@@ -214,9 +222,129 @@ impl App {
         j.label = if self.shot.is_some() { None } else { jcard::saved_label(&key) }.unwrap_or_default();
         j.key = key;
         j.facts = facts;
+        j.from_album = None;
         j.open = true;
         if self.shot.is_some() {
             // For screenshots: a made-up cover, kept out of the settings folder.
+            let p = std::env::temp_dir().join("DiscHarbor").join("jcard-preview.png");
+            let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
+            if std::fs::write(&p, preview_cover()).is_ok() {
+                self.set_jcard_cover(p, None);
+            }
+        } else if fresh || self.jcard.card.cover.as_ref().is_none_or(|p| !p.is_file()) {
+            self.look_for_cover();
+        }
+    }
+
+    /// Open the Label maker for an album in My Music (right-click on its
+    /// name): the album, its artist, the track list with times, CD headings on
+    /// a multi-CD album, and the cover from its files, filled in from the tags.
+    /// `name` is the album's name as shown, used when the tags don't agree.
+    pub(super) fn open_jcard_for_album(&mut self, tracks: &[usize], name: &str) {
+        let mut tracks: Vec<usize> = tracks.iter().copied().filter(|i| *i < self.library.len()).collect();
+        if tracks.is_empty() {
+            return;
+        }
+        // In album order: CD, then track number (files without numbers keep their place).
+        if tracks.iter().all(|i| self.library[*i].track_no > 0) {
+            tracks.sort_by_key(|i| (self.library[*i].disc_no, self.library[*i].track_no));
+        }
+        let lib = &self.library;
+        // The value most tracks share (ignoring blanks and case).
+        let most = |get: &dyn Fn(&library::LibTrack) -> &str| -> String {
+            let mut counts: Vec<(String, usize)> = Vec::new();
+            for i in &tracks {
+                let v = get(&lib[*i]).trim();
+                if v.is_empty() {
+                    continue;
+                }
+                match counts.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(v)) {
+                    Some((_, n)) => *n += 1,
+                    None => counts.push((v.to_string(), 1)),
+                }
+            }
+            counts.into_iter().max_by_key(|(_, n)| *n).map(|(k, _)| k).unwrap_or_default()
+        };
+        let album = {
+            let a = most(&|t| t.album.as_str());
+            if a.is_empty() { name.trim().to_string() } else { a }
+        };
+        let artists: std::collections::HashSet<String> =
+            tracks.iter().map(|i| lib[*i].artist.trim().to_lowercase()).filter(|a| !a.is_empty()).collect();
+        let album_artist = most(&|t| t.album_artist.as_str());
+        let various = |a: &str| {
+            let a = a.to_lowercase();
+            a.starts_with("various") || a == "va" || a == "compilation"
+        };
+        // The album artist as tagged, else the one artist every track shares;
+        // a compilation is left blank (the names go on each track instead).
+        let artist = if !album_artist.is_empty() && !various(&album_artist) {
+            album_artist.clone()
+        } else if artists.len() == 1 {
+            most(&|t| t.artist.as_str())
+        } else {
+            String::new()
+        };
+        let mix = artist.is_empty() || artists.len() > 1;
+        let multi_cd = {
+            let cds: std::collections::HashSet<u32> = tracks.iter().map(|i| lib[*i].disc_no).filter(|d| *d > 0).collect();
+            cds.len() > 1
+        };
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        let facts_tracks = tracks
+            .iter()
+            .enumerate()
+            .map(|(k, i)| {
+                let t = &lib[*i];
+                if multi_cd {
+                    let g = format!("CD {}", t.disc_no.max(1));
+                    match groups.last_mut() {
+                        Some((n, ts)) if *n == g => ts.push(k),
+                        _ => groups.push((g, vec![k])),
+                    }
+                }
+                // Each track's own artist on a mix, so the list says who sings what.
+                let who = if mix { t.artist.trim().to_string() } else { artist.clone() };
+                TrackFacts { title: t.title.trim().to_string(), artist: who, album: album.clone(), secs: t.secs }
+            })
+            .collect::<Vec<_>>();
+        let facts = DiscFacts { title: album.clone(), tracks: facts_tracks, groups, modes: Vec::new() };
+
+        let key = Card::key(&format!("album:{}|{}", artist.to_lowercase(), album), facts.tracks.len());
+        let j = &mut self.jcard;
+        if j.choices.is_empty() {
+            j.choices = jfont::choices();
+        }
+        j.note = None;
+        j.laid = None;
+        j.copies = j.copies.max(1);
+        j.mode = Mode::Card;
+        j.part = Part::Front;
+        j.sheet_labels = false;
+        let saved = if self.shot.is_some() { None } else { jcard::saved_design(&key) };
+        let fresh = saved.is_none();
+        j.card = saved.unwrap_or_else(|| {
+            let mut c = jcard::from_disc(&facts);
+            // The names straight from the tags (an album called "A - B" isn't
+            // read as an artist and a title).
+            c.title = album.clone();
+            c.artist = artist.clone();
+            c.spine_text = match (artist.is_empty(), album.is_empty()) {
+                (false, false) => format!("{artist} - {album}"),
+                (false, true) => artist.clone(),
+                (true, false) => album.clone(),
+                (true, true) => "MiniDisc".into(),
+            };
+            c.font = j.choices.first().map(|s| s.to_string()).unwrap_or_default();
+            c
+        });
+        j.own_colours = !fresh;
+        j.label = if self.shot.is_some() { None } else { jcard::saved_label(&key) }.unwrap_or_default();
+        j.key = key;
+        j.facts = facts;
+        j.from_album = Some((album, artist));
+        j.open = true;
+        if self.shot.is_some() {
             let p = std::env::temp_dir().join("DiscHarbor").join("jcard-preview.png");
             let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
             if std::fs::write(&p, preview_cover()).is_ok() {
@@ -264,6 +392,14 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
+            let step = {
+                let (tx, ctx) = (tx.clone(), ctx.clone());
+                move |s: String| {
+                    let _ = tx.send(CoverNews::Step(s));
+                    ctx.request_repaint();
+                }
+            };
+            step("Looking in your music...".into());
             let news = (|| {
                 // The longest side of a picture, in pixels.
                 let px = |b: &[u8]| image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok()).map_or(0, |(w, h)| w.max(h));
@@ -290,9 +426,19 @@ impl App {
                     t == na || t.starts_with(&na) || na.starts_with(&t) && !t.is_empty()
                 };
                 let same = |a: &str| norm(a) == nr;
-                let online = match crate::lookup::cover_for_album(&album, &artist, &fits, &same, &|_| {}) {
+                step(if mine.is_some() {
+                    "Found a small cover in your music. Looking online for a sharper one (MusicBrainz)...".into()
+                } else {
+                    "Not in your music. Searching MusicBrainz and the Cover Art Archive...".into()
+                });
+                // MusicBrainz asks apps to wait between questions: say so.
+                let waiting = |w: String| step(format!("Searching online: {w}"));
+                let online = match crate::lookup::cover_for_album(&album, &artist, &fits, &same, &waiting) {
                     // The archive's big size (1200 px), or its usual one.
-                    Ok(Some(m)) => match crate::lookup::group_cover(&m.group_id, 1200).or_else(|| crate::lookup::group_cover(&m.group_id, 500)) {
+                    Ok(Some(m)) => match {
+                        step(format!("Found \"{}\" by {}. Downloading the cover...", m.title, m.artist));
+                        crate::lookup::group_cover(&m.group_id, 1200).or_else(|| crate::lookup::group_cover(&m.group_id, 500))
+                    } {
                         Some(b) => Ok((b, format!("on the Cover Art Archive ({} by {})", m.title, m.artist))),
                         None => Err("The cover couldn't be downloaded. Try again, or choose a picture.".to_string()),
                     },
@@ -310,14 +456,36 @@ impl App {
             ctx.request_repaint();
         });
         self.jcard.looking = Some(rx);
-        self.jcard.note = Some((DIM, "Looking for the cover...".into()));
+        self.jcard.look_step = "Looking in your music...".into();
+        self.jcard.look_since = Some(std::time::Instant::now());
+        self.jcard.note = None;
+    }
+
+    /// Stop waiting for the cover (the search finishes on its own, unheeded).
+    fn stop_looking(&mut self) {
+        self.jcard.looking = None;
+        self.jcard.look_since = None;
+        self.jcard.note = Some((DIM, "Stopped looking for the cover.".into()));
     }
 
     fn poll_jcard(&mut self) {
-        let Some(rx) = &self.jcard.looking else { return };
-        let Ok(news) = rx.try_recv() else { return };
+        let news = loop {
+            let Some(rx) = &self.jcard.looking else { return };
+            match rx.try_recv() {
+                Ok(CoverNews::Step(s)) => self.jcard.look_step = s,
+                Ok(news) => break news,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    // The spinner and the seconds keep moving.
+                    self.ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break CoverNews::NotFound("The search for the cover stopped unexpectedly. Try again, or choose a picture.".into()),
+            }
+        };
         self.jcard.looking = None;
+        self.jcard.look_since = None;
         match news {
+            CoverNews::Step(_) => {}
             CoverNews::Found(bytes, from) => match jcard::keep_cover(&bytes) {
                 Some(p) => self.set_jcard_cover(p, Some(from)),
                 None => self.jcard.note = Some((AMBER, "The cover found isn't a picture Disc Harbor can use.".into())),
@@ -328,6 +496,39 @@ impl App {
 
     /// The card editor and the print sheet.
     pub(super) fn jcard_window(&mut self, ctx: &egui::Context) {
+        // For screenshots: the card for an album in My Music (its first album
+        // with more than one track), as right-clicking its name opens it.
+        // "album-blend": with the whole picture blended in; "album-looking":
+        // as it is while the cover is looked for.
+        if self.jcard.preview_pending.as_deref().is_some_and(|w| w.starts_with("album")) && !self.library.is_empty() {
+            let what = self.jcard.preview_pending.take().unwrap_or_default();
+            let mut albums: Vec<(String, Vec<usize>)> = Vec::new();
+            for (i, t) in self.library.iter().enumerate() {
+                let k = t.album.trim().to_lowercase();
+                match albums.iter_mut().find(|(a, _)| *a == k) {
+                    Some((_, ts)) => ts.push(i),
+                    None => albums.push((k, vec![i])),
+                }
+            }
+            if let Some((_, ts)) = albums.iter().max_by_key(|(_, ts)| ts.len()) {
+                let name = self.library[ts[0]].album.clone();
+                self.open_jcard_for_album(&ts.clone(), &name);
+            }
+            if what == "album-blend" {
+                self.jcard.card.cover_fit = CoverFit::Blend;
+            } else if what == "album-label-blend" {
+                self.jcard.mode = Mode::Label;
+                self.jcard.sheet_labels = true;
+                self.jcard.label.whole_picture = true;
+            } else if what == "album-looking" {
+                // A search that never answers (its sender kept alive here).
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::mem::forget(tx);
+                self.jcard.looking = Some(rx);
+                self.jcard.look_step = "Not in your music. Searching MusicBrainz and the Cover Art Archive...".into();
+                self.jcard.look_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(12));
+            }
+        }
         if let Some(what) = self.jcard.preview_pending.clone() {
             if self.disc_facts().is_some_and(|f| !f.tracks.is_empty()) {
                 self.jcard.preview_pending = None;
@@ -463,9 +664,12 @@ impl App {
         self.jcard_picture_row(ui);
         let c = &mut self.jcard.card;
         ui.add_enabled_ui(c.show_cover, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.radio_value(&mut c.cover_fit, CoverFit::Square, "Square, names below");
-                ui.radio_value(&mut c.cover_fit, CoverFit::Fill, "Fill the front");
+                ui.radio_value(&mut c.cover_fit, CoverFit::Fill, "Fill the front")
+                    .on_hover_text("The picture is enlarged to cover the whole front, so a little is cut off its sides (or top and bottom)");
+                ui.radio_value(&mut c.cover_fit, CoverFit::Blend, "Fill, whole picture")
+                    .on_hover_text("The whole picture, nothing cut off (lettering at its edges stays), with the gaps around it filled by its own edges, softly blurred so it blends in");
             });
         });
         ui.add_space(8.0);
@@ -478,7 +682,8 @@ impl App {
                 .on_hover_text("This style has no fold-out panel, so the track list can go on the front in place of the picture");
         }
         ui.add_space(8.0);
-        ui.label(RichText::new("The spine and track list have their own pages above. Everything can be changed; the card is saved for this disc.").size(11.5).color(DIM));
+        let whose = if self.jcard.from_album.is_some() { "album" } else { "disc" };
+        ui.label(RichText::new(format!("The spine and track list have their own pages above. Everything can be changed; the card is saved for this {whose}.")).size(11.5).color(DIM));
     }
 
     /// The album and artist boxes (shared by the card and the label).
@@ -523,17 +728,20 @@ impl App {
                     }
                 }
                 if ui
-                    .add_enabled(!looking, egui::Button::new("Find the cover"))
+                    .add_enabled(!looking, egui::Button::new(if looking { "Looking..." } else { "Find the cover" }))
                     .on_hover_text("Look in your music for the album's cover, then on MusicBrainz and the Cover Art Archive (only the album and artist are sent)")
                     .clicked()
                 {
                     self.look_for_cover();
                 }
-                if cover.is_some() && ui.small_button("Remove the picture").clicked() {
+                if cover.is_some() && !looking && ui.small_button("Remove the picture").clicked() {
                     self.jcard.card.cover = None;
                 }
             });
         });
+        if looking {
+            self.looking_strip(ui);
+        }
         if let Some(px) = small {
             ui.label(
                 RichText::new(format!("This picture is only {px} pixels across, so it may print a little soft. \"Find the cover\" looks online for a bigger one (with the artist filled in)."))
@@ -541,6 +749,70 @@ impl App {
                     .color(AMBER),
             );
         }
+    }
+
+    /// While the cover is being looked for: a spinner, what it's doing, how
+    /// long it's been, and a way to stop.
+    fn looking_strip(&mut self, ui: &mut egui::Ui) {
+        let secs = self.jcard.look_since.map_or(0, |t| t.elapsed().as_secs());
+        let mut stop = false;
+        ui.add_space(4.0);
+        egui::Frame::new()
+            .fill(Color32::from_rgb(0x14, 0x2a, 0x36))
+            .stroke(Stroke::new(1.0, ACCENT_DIM))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(20.0).color(ACCENT));
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Looking for the cover").strong().color(ACCENT));
+                            ui.label(RichText::new(format!("{secs} s")).size(11.5).color(DIM));
+                        });
+                        ui.add(egui::Label::new(RichText::new(&self.jcard.look_step).size(11.5).color(TEXT)).wrap());
+                        if secs >= 8 {
+                            ui.label(RichText::new("Online searches can take up to a minute. You can keep editing meanwhile.").size(11.0).color(DIM));
+                        }
+                    });
+                });
+                // A bar sweeping to and fro: it's still working.
+                let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(r, 2.0, Color32::from_rgb(0x22, 0x33, 0x40));
+                let t = ui.input(|i| i.time) as f32;
+                let f = (t * 1.6).sin() * 0.5 + 0.5;
+                let bw = r.width() * 0.28;
+                let x = r.left() + (r.width() - bw) * f;
+                p.rect_filled(Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(bw, r.height())), 2.0, ACCENT);
+                ui.ctx().request_repaint();
+                ui.add_space(2.0);
+                if ui.small_button("Stop looking").clicked() {
+                    stop = true;
+                }
+            });
+        if stop {
+            self.stop_looking();
+        }
+    }
+
+    /// Over the preview while the cover is being looked for: a badge saying so.
+    pub(super) fn looking_badge(&self, ui: &egui::Ui, over: Rect) {
+        if self.jcard.looking.is_none() {
+            return;
+        }
+        let p = ui.painter_at(over);
+        p.rect_filled(over, 0.0, Color32::from_black_alpha(110));
+        let text = "Looking for the cover...";
+        let galley = p.layout_no_wrap(text.into(), egui::FontId::proportional(15.0), Color32::WHITE);
+        let size = Vec2::new(galley.size().x + 58.0, 40.0);
+        let pill = Rect::from_center_size(over.center(), size);
+        p.rect_filled(pill, 20.0, Color32::from_rgba_unmultiplied(0x10, 0x16, 0x1d, 235));
+        p.rect_stroke(pill, 20.0, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+        egui::Spinner::new().size(18.0).color(ACCENT).paint_at(ui, Rect::from_center_size(Pos2::new(pill.left() + 24.0, pill.center().y), Vec2::splat(18.0)));
+        p.galley(Pos2::new(pill.left() + 42.0, pill.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
+        ui.ctx().request_repaint();
     }
 
     fn jcard_spine(&mut self, ui: &mut egui::Ui) {
@@ -723,6 +995,11 @@ impl App {
         draw(ui.ctx(), &painter.with_clip_rect(card_rect), &groups, origin, scale, &mut j.pictures, &mut j.calib);
         // Where it folds, and what each part is.
         let spans = layout::panel_spans(&j.card);
+        let front = spans
+            .iter()
+            .find(|(p, _, _)| *p == jcard::Panel::Front)
+            .map(|(_, x, w)| Rect::from_min_size(Pos2::new(origin.x + x * scale, card_rect.top()), Vec2::new(w * scale, card_rect.height())))
+            .unwrap_or(card_rect);
         for (k, (panel, x, w)) in spans.iter().enumerate() {
             if k > 0 {
                 let fx = origin.x + x * scale;
@@ -737,6 +1014,7 @@ impl App {
             let at = Pos2::new(origin.x + (x + w / 2.0) * scale, card_rect.bottom() + 11.0);
             painter.text(at, Align2::CENTER_CENTER, name, egui::FontId::proportional(11.0), DIM);
         }
+        self.looking_badge(ui, front);
     }
 
     /// What's being made, ready for a print sheet.
@@ -786,10 +1064,27 @@ impl App {
                 if ui.small_button("Usual sizes and settings").on_hover_text("Put the label back as it starts: 70 × 65 mm, with 26 × 18 and 25 × 17 mm pieces for the shutter and recess").clicked() {
                     self.jcard.label = DiscLabel::default();
                 }
-            } else if ui.small_button("Start again from the disc").on_hover_text("Fill the card in afresh from the disc (the picture is kept)").clicked() {
+            } else if {
+                let (what, hover) = if self.jcard.from_album.is_some() {
+                    ("Start again from the album", "Fill the card in afresh from the album's tags (the picture is kept)")
+                } else {
+                    ("Start again from the disc", "Fill the card in afresh from the disc (the picture is kept)")
+                };
+                ui.small_button(what).on_hover_text(hover).clicked()
+            } {
                 let cover = self.jcard.card.cover.clone();
                 let font = self.jcard.card.font.clone();
                 let mut c = jcard::from_disc(&self.jcard.facts);
+                if let Some((album, artist)) = &self.jcard.from_album {
+                    c.title = album.clone();
+                    c.artist = artist.clone();
+                    c.spine_text = match (artist.is_empty(), album.is_empty()) {
+                        (false, false) => format!("{artist} - {album}"),
+                        (false, true) => artist.clone(),
+                        (true, false) => album.clone(),
+                        (true, true) => "MiniDisc".into(),
+                    };
+                }
                 c.font = font;
                 self.jcard.card = c;
                 self.jcard.own_colours = false;

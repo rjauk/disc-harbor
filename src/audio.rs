@@ -248,13 +248,13 @@ pub fn all_tags(path: &Path) -> Vec<(String, Option<StandardTagKey>, String)> {
 
 /// Read the title, artist, album and length of a music file.
 pub fn read_meta(path: &Path) -> Option<TrackMeta> {
-    if let Some((kind, data)) = read_atrac_file(path) {
+    if let Some((kind, data_len)) = peek_atrac(path) {
         // ATRAC3: 1 frame of LP2 (384 bytes) or LP4 (192 bytes) = 1024 samples at 44.1 kHz.
         let frame = match kind {
             AtracKind::Lp2 => 384.0,
             AtracKind::Lp4 => 192.0,
         };
-        let secs = data.len() as f64 / frame * 1024.0 / 44100.0;
+        let secs = data_len as f64 / frame * 1024.0 / 44100.0;
         return Some(TrackMeta {
             title: file_stem(path),
             secs,
@@ -472,6 +472,46 @@ pub fn read_atrac_file(path: &Path) -> Option<(AtracKind, Vec<u8>)> {
     }
     let bytes = std::fs::read(path).ok()?;
     parse_atrac_bytes(&bytes)
+}
+
+/// Whether a file holds ATRAC3 (LP2/LP4) and how many bytes of it, from the
+/// start of the file only (not the whole file, which over a network share
+/// takes long for a big WAV).
+pub fn peek_atrac(path: &Path) -> Option<(AtracKind, u64)> {
+    use std::io::Read;
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    if ext != "wav" && ext != "oma" && ext != "at3" {
+        return None;
+    }
+    let f = File::open(path).ok()?;
+    let size = f.metadata().ok()?.len();
+    let mut head = Vec::with_capacity(4096);
+    f.take(4096).read_to_end(&mut head).ok()?;
+    if head.len() > 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WAVE" {
+        let mut pos = 12usize;
+        let mut kind = None;
+        while pos + 8 <= head.len() {
+            let id = &head[pos..pos + 4];
+            let len = u32::from_le_bytes(head[pos + 4..pos + 8].try_into().ok()?) as u64;
+            let body = pos + 8;
+            if id == b"fmt " && body + 14 <= head.len() {
+                if u16::from_le_bytes([head[body], head[body + 1]]) != 0x0270 {
+                    return None;
+                }
+                kind = match u16::from_le_bytes([head[body + 12], head[body + 13]]) {
+                    384 => Some(AtracKind::Lp2),
+                    192 => Some(AtracKind::Lp4),
+                    _ => None,
+                };
+            } else if id == b"data" {
+                return kind.map(|k| (k, len.min(size.saturating_sub(body as u64))));
+            }
+            pos = body + len as usize + (len as usize & 1);
+        }
+        return None;
+    }
+    // Not a WAV: the "EA3" container is small enough to judge from its header.
+    parse_atrac_bytes(&head).map(|(k, _)| (k, size.saturating_sub(96)))
 }
 
 pub fn parse_atrac_bytes(bytes: &[u8]) -> Option<(AtracKind, Vec<u8>)> {

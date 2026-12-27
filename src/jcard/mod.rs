@@ -13,6 +13,7 @@
 //! - [`sheet`]: cards arranged on A4 or US Letter paper;
 //! - [`pdf`]: the sheet written as a PDF, true to size, ready to print.
 
+pub mod blend;
 pub mod font;
 pub mod label;
 pub mod layout;
@@ -114,6 +115,9 @@ pub enum CoverFit {
     Square,
     /// The picture fills the whole front.
     Fill,
+    /// The whole picture fills the front (nothing cut off), the gaps it
+    /// leaves filled with its own edges, blurred.
+    Blend,
 }
 
 /// One line of the track list.

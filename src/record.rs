@@ -28,6 +28,20 @@ pub fn input_devices() -> Vec<String> {
     names
 }
 
+/// Linux: a tip when the desktop sound server's tools are missing, so the
+/// inputs can only be reached the old way (where every choice records the
+/// default input). Checked once.
+pub fn missing_tools_hint() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*OK.get_or_init(crate::pulse::available) {
+            return Some("To choose between the line-in, microphone and other inputs, install the sound server's tools (sudo apt install pulseaudio-utils), then restart Disc Harbor. Until then, recording uses the input chosen in your sound settings.");
+        }
+    }
+    None
+}
+
 /// What a source is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SourceKind {
@@ -55,6 +69,15 @@ pub const EVERYTHING: &str = "loopback:everything";
 /// Everything that can be recorded: the inputs, all the computer plays,
 /// and the apps in the Volume Mixer.
 pub fn sources() -> Vec<Source> {
+    // Linux: the desktop's sound server lists the real inputs and their
+    // connectors (line-in, microphone); the sound library's own list only
+    // reaches the default one, whichever is picked.
+    #[cfg(target_os = "linux")]
+    if let Some(list) = crate::pulse::available().then(crate::pulse::sources).flatten() {
+        let mut v: Vec<Source> = list.iter().map(|s| Source { key: s.key(), label: s.label(), kind: SourceKind::Input, active: false }).collect();
+        v.push(Source { key: EVERYTHING.into(), label: "Everything this computer plays".into(), kind: SourceKind::Everything, active: false });
+        return v;
+    }
     let mut v: Vec<Source> = input_devices().into_iter().map(|n| Source { key: n.clone(), label: n, kind: SourceKind::Input, active: false }).collect();
     if cfg!(windows) {
         v.push(Source { key: EVERYTHING.into(), label: "Everything this computer plays".into(), kind: SourceKind::Everything, active: false });
@@ -91,6 +114,9 @@ enum Capture {
     Device(cpal::Stream),
     /// An app's or the whole computer's sound, read by its own thread.
     Loopback(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>),
+    /// Linux: an input of the desktop's sound server (or everything it plays).
+    #[cfg(target_os = "linux")]
+    Server(crate::pulse::Capture, bool),
 }
 
 /// An open input: the level meter runs; the sound is kept only while recording.
@@ -218,7 +244,32 @@ impl Recorder {
     pub fn open(key: &str, ctx: eframe::egui::Context) -> Result<Recorder, String> {
         let (tx, rx) = std::sync::mpsc::channel::<Msg>();
         let live = Arc::new(Mutex::new(Live::default()));
-        let (capture, rate, device) = if key == EVERYTHING || key.starts_with("app:") {
+        #[cfg(target_os = "linux")]
+        let server = if key.starts_with(crate::pulse::KEY) || (key == EVERYTHING && crate::pulse::available()) {
+            let tx2 = tx.clone();
+            let send: Box<dyn Fn(Vec<i16>) + Send> = Box::new(move |v| {
+                let _ = tx2.send(Msg::Audio(v));
+            });
+            if key == EVERYTHING {
+                let cap = crate::pulse::start("@DEFAULT_MONITOR@", None, 48000, send)?;
+                Some((Capture::Server(cap, false), 48000, "Everything this computer plays".to_string()))
+            } else {
+                let (name, port) = crate::pulse::parse_key(key).unwrap_or_default();
+                let found = crate::pulse::sources().unwrap_or_default().into_iter().find(|s| s.name == name && s.port.as_ref().map(|p| &p.0) == port.as_ref());
+                let Some(src) = found else {
+                    return Err("That input isn't there any more (unplugged?): press Look again".into());
+                };
+                let cap = crate::pulse::start(&src.name, port.as_deref(), src.rate, send)?;
+                Some((Capture::Server(cap, true), src.rate, src.label()))
+            }
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        let server: Option<(Capture, u32, String)> = None;
+        let (capture, rate, device) = if let Some(s) = server {
+            s
+        } else if key == EVERYTHING || key.starts_with("app:") {
             let (target, label) = if key == EVERYTHING {
                 (crate::appsound::Target::Everything, "Everything this computer plays".to_string())
             } else {
@@ -283,7 +334,30 @@ impl Recorder {
     /// Whether listening along makes sense: not for sound that is
     /// already coming out of the speakers.
     pub fn can_hear(&self) -> bool {
-        matches!(self.capture, Capture::Device(_))
+        match &self.capture {
+            Capture::Device(_) => true,
+            Capture::Loopback(..) => false,
+            #[cfg(target_os = "linux")]
+            Capture::Server(_, input) => *input,
+        }
+    }
+
+    /// The input's own volume in the sound server (percent), if it has one
+    /// Disc Harbor can change (Linux).
+    pub fn input_volume(&self) -> Option<u32> {
+        #[cfg(target_os = "linux")]
+        if let (Capture::Server(_, true), Some((name, _))) = (&self.capture, crate::pulse::parse_key(&self.key)) {
+            return crate::pulse::volume(&name);
+        }
+        None
+    }
+
+    pub fn set_input_volume(&self, percent: u32) {
+        #[cfg(target_os = "linux")]
+        if let Some((name, _)) = crate::pulse::parse_key(&self.key) {
+            crate::pulse::set_volume(&name, percent);
+        }
+        let _ = percent;
     }
 
     pub fn recording(&self) -> bool {
@@ -326,6 +400,8 @@ impl Recorder {
                     let _ = h.join();
                 }
             }
+            #[cfg(target_os = "linux")]
+            Capture::Server(c, _) => c.stop(),
         }
         self.monitor = None;
         let _ = self.tx.send(Msg::Stop);
@@ -695,6 +771,37 @@ mod tests {
         assert_eq!(info.unwrap().1, frames);
         assert_eq!(breaks.len(), 1);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Lists every sound input the sound library sees, with its default
+    /// format, and how loud a short listen to it is. Run by hand:
+    /// cargo test lists_the_inputs -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn lists_the_inputs() {
+        let host = cpal::default_host();
+        println!("host: {:?}", host.id());
+        println!("default: {:?}", host.default_input_device().and_then(|d| d.name().ok()));
+        for d in host.input_devices().unwrap() {
+            let name = d.name().unwrap_or_default();
+            let cfg = d.default_input_config();
+            println!("input {name:?}: {cfg:?}");
+        }
+        for s in sources() {
+            println!("source {:?} {:?} {}", s.kind, s.key, s.label);
+            if s.kind != SourceKind::Input {
+                continue;
+            }
+            let ctx = eframe::egui::Context::default();
+            match Recorder::open(&s.key, ctx) {
+                Ok(r) => {
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                    let l = r.live.lock().unwrap();
+                    println!("   opened as {:?} at {} Hz: peak {:?} clipped {} error {:?}", r.device, r.rate, l.peak, l.clipped, l.error);
+                }
+                Err(e) => println!("   {e}"),
+            }
+        }
     }
 
     /// `secs` of hiss (`amp` loud) then `tone_secs` of a 440 Hz tone, in

@@ -96,6 +96,10 @@ pub struct DiscLabel {
     pub gap: f32,
     /// The picture on the label.
     pub show_cover: bool,
+    /// The whole picture, nothing cut off, the gaps around it filled with
+    /// its own edges blurred (else it's enlarged to cover the label, losing
+    /// a little at its edges).
+    pub whole_picture: bool,
     /// The album and artist in a band across the label (they're always
     /// shown when there's no picture).
     pub main_text: bool,
@@ -116,6 +120,7 @@ impl Default for DiscLabel {
             recess: Piece { on: true, w: 25.0, h: 17.0, r: 2.0, top: 40.5, right: 0.0, left: 0.0 },
             gap: 1.0,
             show_cover: true,
+            whole_picture: false,
             main_text: false,
             text_top: true,
             small: SmallArt::Continue,
@@ -287,10 +292,25 @@ fn design(card: &Card, l: &DiscLabel, fonts: &Fonts, picture: Option<(&Path, u32
     let mut out = vec![Prim::Rect { x: 0.0, y: 0.0, w, h, colour: card.background }];
     match picture {
         Some((path, iw, ih)) => {
-            out.push(Prim::Image { x: 0.0, y: 0.0, w, h, path: path.to_path_buf(), uv: crop_uv(iw, ih, w, h) });
-            if l.main_text && !(card.title.trim().is_empty() && card.artist.trim().is_empty()) {
+            let text = l.main_text && !(card.title.trim().is_empty() && card.artist.trim().is_empty());
+            let band = 12.0f32.min(h);
+            if l.whole_picture {
+                // The whole picture in the space the names' band leaves, the
+                // gaps blended in (as it is, if it already fits).
+                let (py, ph) = match (text, l.text_top) {
+                    (true, true) => (band, h - band),
+                    (true, false) => (0.0, h - band),
+                    _ => (0.0, h),
+                };
+                match super::blend::blended(path, iw, ih, w, ph) {
+                    Some(p) => out.push(Prim::Image { x: 0.0, y: py, w, h: ph, path: p, uv: [0.0, 0.0, 1.0, 1.0] }),
+                    None => out.push(Prim::Image { x: 0.0, y: py, w, h: ph, path: path.to_path_buf(), uv: crop_uv(iw, ih, w, ph) }),
+                }
+            } else {
+                out.push(Prim::Image { x: 0.0, y: 0.0, w, h, path: path.to_path_buf(), uv: crop_uv(iw, ih, w, h) });
+            }
+            if text {
                 // A band of the background colour, so the names can be read.
-                let band = 12.0f32.min(h);
                 let y = if l.text_top { 0.0 } else { h - band };
                 out.push(Prim::Rect { x: 0.0, y, w, h: band, colour: card.background });
                 names(fonts, card, w / 2.0, y + 1.6, w - 2.0 * MARGIN, &mut out);
