@@ -31,6 +31,8 @@ mod albumname;
 mod jcarddraw;
 mod jcardui;
 mod labelui;
+mod settingsui;
+mod helpui;
 
 // Palette (original design).
 /// Where people can support the project.
@@ -291,6 +293,12 @@ pub struct App {
     scan_buf: Vec<LibTrack>,
     /// The check shows tracks as they are found (nothing was cached).
     scan_live: bool,
+    /// Tracks found since the list on screen was last brought up to date
+    /// (it's done in batches, twice a second, so a big library stays smooth).
+    scan_pending: Vec<LibTrack>,
+    scan_shown_at: std::time::Instant,
+    /// New or changed tracks have been put on screen during this check.
+    scan_added: bool,
     /// How far the check has got: (music files found, read, folder being looked in).
     scan_progress: (usize, usize, String),
     /// Music folders the last check couldn't open (their tracks were kept).
@@ -315,6 +323,10 @@ pub struct App {
     next_id: u64,
     /// The log at the bottom (connections, errors and other app-wide news).
     log: Vec<LogEntry>,
+    /// Errors logged since the app started, and how many of them had been
+    /// logged when the full log was last on screen (the rest are new).
+    errors_logged: usize,
+    errors_seen: usize,
 
     rename_disc: Option<String>,
     rename_track: Option<(u16, String)>,
@@ -322,6 +334,10 @@ pub struct App {
     confirm: Option<Confirm>,
     show_help: bool,
     show_settings: bool,
+    /// The Settings window's tab on show.
+    settings_tab: settingsui::SettingsTab,
+    /// The Help window's tab on show.
+    help_tab: helpui::HelpTab,
     install: installui::InstallUi,
     update: updateui::UpdateUi,
     namer: albumname::AlbumNamer,
@@ -404,6 +420,9 @@ impl App {
             scanning: false,
             scan_buf: Vec::new(),
             scan_live: false,
+            scan_pending: Vec::new(),
+            scan_shown_at: std::time::Instant::now(),
+            scan_added: false,
             scan_progress: (0, 0, String::new()),
             scan_unreachable: Vec::new(),
             net_add: None,
@@ -426,6 +445,8 @@ impl App {
             queue: Vec::new(),
             next_id: 1,
             log: Vec::new(),
+            errors_logged: 0,
+            errors_seen: 0,
             rename_disc: None,
             rename_track: None,
             group_name: None,
@@ -436,6 +457,8 @@ impl App {
             namer: Default::default(),
             jcard: Default::default(),
             show_settings: false,
+            settings_tab: Default::default(),
+            help_tab: Default::default(),
             focus_dialog: false,
             dragging: false,
             show_usb: false,
@@ -480,11 +503,19 @@ impl App {
         }
         app.update_check_on_start();
         app.note_updated();
-        if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_SETTINGS").is_some() {
-            app.show_settings = true;
+        if app.shot.is_some() {
+            // Settings open on a tab: music, disc, rip, app (or end: its bottom).
+            if let Ok(v) = std::env::var("DISC_HARBOR_PREVIEW_SETTINGS") {
+                app.show_settings = true;
+                app.settings_tab = settingsui::SettingsTab::from_preview(&v);
+            }
         }
-        if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_HELP").is_some() {
-            app.show_help = true;
+        if app.shot.is_some() {
+            // Help open on a tab: start, features, himd or support.
+            if let Ok(v) = std::env::var("DISC_HARBOR_PREVIEW_HELP") {
+                app.show_help = true;
+                app.help_tab = helpui::HelpTab::from_preview(&v);
+            }
         }
         if std::env::var_os("DISC_HARBOR_PREVIEW_DELETE").is_some() && app.shot.is_some() {
             app.preview_delete();
@@ -890,14 +921,18 @@ impl App {
             return;
         }
         self.log.push(LogEntry { at: chrono::Local::now(), err, source: source.to_string(), text });
+        if err {
+            self.errors_logged += 1;
+        }
         if self.log.len() > 500 {
             self.log.drain(..100);
         }
     }
 
-    /// Check the music folders for new, changed or removed files. The list on
-    /// screen stays as it is (from the cache) until the check finishes;
-    /// unchanged files are not opened again.
+    /// Check the music folders for new, changed or removed files. New and
+    /// changed tracks show on screen as they're found (with an empty list,
+    /// every track does); removed ones go when the check finishes. Unchanged
+    /// files are not opened again.
     fn rescan(&mut self, ctx: &egui::Context) {
         if self.settings.folders.is_empty() && self.settings.files.is_empty() {
             return;
@@ -915,6 +950,9 @@ impl App {
         // With nothing on screen yet, show tracks as they are found.
         self.scan_live = self.library.is_empty();
         self.scan_buf.clear();
+        self.scan_pending.clear();
+        self.scan_added = false;
+        self.scan_shown_at = std::time::Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
         self.scanning = true;
         self.scan_rx = Some(rx);
@@ -943,11 +981,33 @@ impl App {
         self.scan_rx = None;
         self.scan_buf.clear();
         self.rescan_after = false;
+        // What was found but not yet on screen goes on, so nothing found is lost.
+        self.show_scanned();
         self.lib_version += 1;
-        if self.scan_live {
+        if self.scan_live || self.scan_added {
             library::save_cache(&self.library);
         }
-        self.info("Stopped checking the music folders; the list is as it was before".to_string());
+        self.info("Stopped checking the music folders; the tracks found so far are kept".to_string());
+    }
+
+    /// Put the tracks found since last time on screen: all of them while
+    /// filling an empty list, else the new ones (added) and the changed ones
+    /// (in their place, so positions and the selection hold).
+    fn show_scanned(&mut self) {
+        self.scan_shown_at = std::time::Instant::now();
+        let pending = std::mem::take(&mut self.scan_pending);
+        if pending.is_empty() {
+            return;
+        }
+        if self.scan_live {
+            self.library.extend(pending);
+            self.lib_version += 1;
+            return;
+        }
+        if library::merge_found(&mut self.library, pending) {
+            self.scan_added = true;
+            self.lib_version += 1;
+        }
     }
 
     /// Check the folders now, or as soon as the check under way finishes
@@ -1122,13 +1182,19 @@ impl App {
                 self.error(format!("Couldn't open the music folder {} (a network share that isn't connected?); its tracks are kept as they were", p.display()));
                 self.scan_unreachable.push(p);
             }
-            if self.scan_live {
-                if !found.is_empty() {
-                    self.lib_version += 1;
+            // The checked list is swapped in at the end; meanwhile what's
+            // found shows on screen in batches, twice a second.
+            if !self.scan_live {
+                self.scan_buf.extend(found.iter().cloned());
+            }
+            self.scan_pending.extend(found);
+            if !self.scan_pending.is_empty() {
+                let wait = std::time::Duration::from_millis(500);
+                if done.is_some() || self.scan_shown_at.elapsed() >= wait {
+                    self.show_scanned();
+                } else {
+                    self.ctx.request_repaint_after(wait.saturating_sub(self.scan_shown_at.elapsed()));
                 }
-                self.library.extend(found);
-            } else {
-                self.scan_buf.extend(found);
             }
             if done.is_some() {
                 self.lib_version += 1;
@@ -2168,7 +2234,97 @@ impl App {
             });
     }
 
+    /// The log is shown in full (else folded to one summary line): as last
+    /// chosen, or, until then, open on a tall window and folded on a short one.
+    fn log_open(&self, ui: &egui::Ui) -> bool {
+        self.settings.log_open.unwrap_or_else(|| ui.ctx().content_rect().height() >= 800.0)
+    }
+
+    fn set_log_open(&mut self, open: bool) {
+        self.settings.log_open = Some(open);
+        if self.shot.is_none() {
+            self.settings.save();
+        }
+    }
+
     fn bottom_bar(&mut self, ui: &mut egui::Ui) {
+        if self.shot.is_some() {
+            // For screenshots: DISC_HARBOR_PREVIEW_LOG=folded (or open), with
+            // an error to show.
+            if let Ok(v) = std::env::var("DISC_HARBOR_PREVIEW_LOG") {
+                if self.settings.log_open.is_none() {
+                    self.settings.log_open = Some(v == "open");
+                    self.info("Demo recorder connected");
+                    self.error("Couldn't open the music folder \\\\nas\\music (a network share that isn't connected?); its tracks are kept as they were");
+                }
+            }
+        }
+        if self.log_open(ui) {
+            self.errors_seen = self.errors_logged;
+            self.log_full(ui);
+        } else {
+            self.log_summary(ui);
+        }
+    }
+
+    /// The log folded to one line: the latest news, and any errors not
+    /// seen yet in red, so nothing that needs attention is missed.
+    fn log_summary(&mut self, ui: &mut egui::Ui) {
+        let new_errors = self.errors_logged.saturating_sub(self.errors_seen);
+        let mut open = false;
+        egui::Panel::bottom("bottom-folded")
+            .resizable(false)
+            .exact_size(32.0)
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 4)))
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if ui
+                        .add(egui::Button::new(RichText::new("▸ LOG").size(11.0).strong().color(DIM)).frame(false))
+                        .on_hover_text("Show the whole log")
+                        .clicked()
+                    {
+                        open = true;
+                    }
+                    if new_errors > 0 {
+                        let pill = egui::Button::new(RichText::new(format!("{new_errors} new error{}", if new_errors == 1 { "" } else { "s" })).size(11.0).strong().color(Color32::WHITE))
+                            .fill(RED)
+                            .corner_radius(8.0)
+                            .small();
+                        if ui.add(pill).on_hover_text("Show the log to read them").clicked() {
+                            open = true;
+                        }
+                    }
+                    // The latest error not yet seen, else the latest news.
+                    let latest = if new_errors > 0 { self.log.iter().rev().find(|l| l.err) } else { self.log.last() };
+                    let room = (ui.available_width() - 110.0).max(60.0);
+                    let (text, col) = match latest {
+                        Some(l) => (format!("{}  {}", l.at.format("%H:%M"), l.text), if new_errors > 0 { RED } else { DIM }),
+                        None => ("Recorders connecting and disconnecting, errors and other news appear here.".to_string(), DIM),
+                    };
+                    // On the left, cut short with "…" where it doesn't fit.
+                    let r = ui
+                        .allocate_ui_with_layout(Vec2::new(room, 18.0), Layout::left_to_right(Align::Center), |ui| {
+                            ui.set_width(room);
+                            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(col)).truncate().sense(Sense::click()))
+                        })
+                        .inner;
+                    if r.on_hover_text("Click to show the whole log").clicked() {
+                        open = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(egui::Button::new("Show log ▴").small()).on_hover_text("Show the whole log (it stays open until you hide it)").clicked() {
+                            open = true;
+                        }
+                    });
+                });
+            });
+        if open {
+            self.set_log_open(true);
+        }
+    }
+
+    fn log_full(&mut self, ui: &mut egui::Ui) {
+        let mut hide = false;
         egui::Panel::bottom("bottom")
             .resizable(true)
             .default_size(150.0)
@@ -2178,12 +2334,21 @@ impl App {
                 // App-wide news only: recorders coming and going, errors and
                 // the like. Recording progress lives in each recorder's tab.
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("LOG").size(11.0).strong().color(DIM));
+                    if ui
+                        .add(egui::Button::new(RichText::new("▾ LOG").size(11.0).strong().color(DIM)).frame(false))
+                        .on_hover_text("Fold the log to one line, for more room")
+                        .clicked()
+                    {
+                        hide = true;
+                    }
                     let errors = self.log.iter().filter(|l| l.err).count();
                     if errors > 0 {
                         ui.label(RichText::new(format!("{errors} error(s)")).size(11.0).color(RED));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(egui::Button::new("Hide ▾").small()).on_hover_text("Fold the log to one line, for more room; new errors still show on it").clicked() {
+                            hide = true;
+                        }
                         if ui.add_enabled(!self.log.is_empty(), egui::Button::new("Clear").small()).clicked() {
                             self.log.clear();
                         }
@@ -2220,6 +2385,9 @@ impl App {
                     }
                 });
             });
+        if hide {
+            self.set_log_open(false);
+        }
     }
 
     fn library_panel(&mut self, ui: &mut egui::Ui) {
@@ -2255,7 +2423,7 @@ impl App {
                         if !folder.is_empty() {
                             shown.on_hover_text(format!("Looking in {folder}"));
                         }
-                        if ui.small_button("Stop").on_hover_text("Stop checking (if a network share has stopped answering); the list stays as it was").clicked() {
+                        if ui.small_button("Stop").on_hover_text("Stop checking (if a network share has stopped answering); the tracks found so far are kept").clicked() {
                             self.stop_scan();
                         }
                     }
@@ -4578,242 +4746,13 @@ impl App {
             }
         }
 
-        if self.show_settings {
-            let mut open = true;
-            // Taller than a small window, so it scrolls.
-            let room = (ctx.content_rect().height() - 120.0).max(200.0);
-            egui::Window::new("Settings").open(&mut open).collapsible(false).default_width(460.0).show(ctx, |ui| {
-              egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
-                ui.label(RichText::new("Music folders").strong());
-                let mut remove = None;
-                for (i, f) in self.settings.folders.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(f.display().to_string());
-                        if ui.small_button("Remove").clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                }
-                if let Some(i) = remove {
-                    self.settings.folders.remove(i);
-                    self.settings.save();
-                    let ctx = ui.ctx().clone();
-                    self.rescan(&ctx);
-                }
-                if self.settings.folders.is_empty() {
-                    ui.label(RichText::new("None yet - use Add folder on My Music's \"Add\" tab.").color(DIM));
-                }
-                if !self.settings.files.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("Plus {} single file(s) added by hand.", self.settings.files.len())).color(DIM));
-                        if ui.small_button("Remove them").clicked() {
-                            self.settings.files.clear();
-                            self.settings.save();
-                            let ctx = ui.ctx().clone();
-                            self.rescan(&ctx);
-                        }
-                    });
-                }
-                ui.separator();
-                ui.label(RichText::new("Saved library").strong());
-                ui.label(RichText::new(
-                    "The app remembers your music between runs, so it opens with the list ready without reading your folders. \
-                     Press Rescan to look for new music; it only reads files that are new or changed since last time.",
-                ).size(12.0).color(DIM));
-                if ui
-                    .checkbox(&mut self.settings.scan_on_start, "Check the music folders for changes every time the app starts")
-                    .on_hover_text("Off is best for large libraries: the folders are only read when you press Rescan")
-                    .changed()
-                {
-                    self.settings.save();
-                }
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Suggest a rescan when the last one is more than").color(TEXT));
-                    if ui.add(egui::DragValue::new(&mut self.settings.scan_reminder_days).range(1..=365)).changed() {
-                        self.settings.save();
-                    }
-                    ui.label(RichText::new("days old").color(TEXT));
-                });
-                if self.settings.last_scan > 0 {
-                    let since = library::now_secs().saturating_sub(self.settings.last_scan);
-                    ui.label(RichText::new(format!("Last checked {}.", library::ago(since))).size(12.0).color(DIM));
-                }
-                ui.horizontal(|ui| {
-                    let n = self.library.iter().filter(|t| t.path.is_some()).count();
-                    ui.label(RichText::new(format!("{n} tracks saved")).color(TEXT));
-                    if ui
-                        .add_enabled(!self.scanning, egui::Button::new("Re-read all music"))
-                        .on_hover_text("Forget the saved library and read every file's tags again")
-                        .clicked()
-                    {
-                        let ctx = ui.ctx().clone();
-                        self.full_rescan(&ctx);
-                    }
-                });
-                ui.separator();
-                ui.label(RichText::new(if cfg!(target_os = "windows") { "Ripping CDs" } else { "Ripping CDs (Windows only for now)" }).strong());
-                ui.label(RichText::new(
-                    "The \"Add\" tab of My Music rips a music CD into your library, carrying on in the background while you browse and listen. Album and track titles are looked up on \
-                     MusicBrainz, a free online music database, and covers come from the Cover Art Archive. Only the \
-                     CD's track layout is sent, nothing about you.",
-                ).size(12.0).color(DIM));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Save ripped CDs in").color(TEXT));
-                    ui.label(RichText::new(self.settings.rip_root().display().to_string()).color(DIM));
-                    if ui.small_button("Change...").clicked() {
-                        if let Some(dir) = rfd::FileDialog::new().set_title("Where should ripped CDs go?").pick_folder() {
-                            self.settings.rip_folder = Some(dir);
-                            self.settings.save();
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("File names").color(TEXT));
-                    if ui.add(egui::TextEdit::singleline(&mut self.settings.rip_pattern).desired_width(300.0)).on_hover_text(
-                        "Use / for folders. You can use:\n{albumartist}  {artist}  {album}  {title}\n{tracknumber}  {year}  {discnumber}",
-                    ).changed() {
-                        self.settings.save();
-                    }
-                });
-                let mut changed = false;
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Format").color(TEXT));
-                    changed |= ui.radio_value(&mut self.settings.rip_format, 0, "FLAC (lossless, smaller)").changed();
-                    changed |= ui.radio_value(&mut self.settings.rip_format, 1, "WAV").changed();
-                });
-                changed |= ui.checkbox(&mut self.settings.rip_verify, "Read every part of the CD twice to catch read errors (slower)").changed();
-                changed |= ui.checkbox(&mut self.settings.rip_cover_file, "Also save the cover as a picture next to the tracks").changed();
-                changed |= ui.checkbox(&mut self.settings.rip_eject, "Eject the CD when ripping is done").changed();
-                if changed {
-                    self.settings.save();
-                }
-                ui.separator();
-                ui.label(RichText::new("Track titles").strong());
-                if ui.checkbox(&mut self.settings.title_with_artist, "Title tracks as \"Artist - Title\"").changed() {
-                    self.settings.save();
-                }
-                ui.separator();
-                ui.label(RichText::new("Long play (LP2 / LP4)").strong());
-                ui.label(RichText::new(
-                    "LP2 and LP4 fit 2x or 4x more music on a disc. Disc Harbor encodes them with atracdenc, a free open-source \
-                     ATRAC3 encoder (LGPL) that comes with the app on Windows and Linux. Its sound is good but not quite as good as \
-                     Sony's own encoder, especially in LP4. Files that are already ATRAC LP2/LP4 are sent as they are.",
-                ).size(12.0).color(DIM));
-                if self.settings.encoder_path.is_empty() {
-                    self.runtime_note(ui);
-                }
-                match crate::encoder::resolve(&self.settings.encoder_path) {
-                    Some(src) => ui.label(RichText::new(format!("Using {}.", src.describe())).size(12.0).color(GREEN)),
-                    None => ui
-                        .label(
-                            RichText::new("No encoder found: install atracdenc (point here to see how) or choose its program below.")
-                                .size(12.0)
-                                .color(AMBER),
-                        )
-                        .on_hover_text(encoder_help()),
-                };
-                ui.label(RichText::new("Use a different encoder program (optional):").size(12.0).color(DIM));
-                ui.horizontal(|ui| {
-                    let hint = if cfg!(target_os = "windows") { "Built-in atracdenc" } else { "atracdenc on your system" };
-                    if ui.add(egui::TextEdit::singleline(&mut self.settings.encoder_path).hint_text(hint).desired_width(280.0)).changed() {
-                        self.settings.save();
-                    }
-                    if ui.button("Browse...").clicked() {
-                        if let Some(f) = rfd::FileDialog::new().set_title("Choose an atracdenc program").pick_file() {
-                            self.settings.encoder_path = f.display().to_string();
-                            self.settings.save();
-                        }
-                    }
-                    if !self.settings.encoder_path.is_empty() && ui.button("Use built-in").clicked() {
-                        self.settings.encoder_path.clear();
-                        self.settings.save();
-                    }
-                });
-                if cfg!(target_os = "windows") {
-                    ui.separator();
-                    self.install_settings(ui);
-                }
-                ui.separator();
-                self.update_settings(ui);
-                ui.separator();
-                ui.label(RichText::new("Support Disc Harbor").strong());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Disc Harbor is free. If you'd like to support it:").color(DIM));
-                    if ui.small_button("Buy me a coffee").on_hover_text(COFFEE_URL).clicked() {
-                        crate::install::open_web(COFFEE_URL);
-                    }
-                });
-                if self.shot.is_some() && std::env::var("DISC_HARBOR_PREVIEW_SETTINGS").is_ok_and(|v| v == "end") {
-                    // For screenshots: the bottom of Settings.
-                    ui.scroll_to_cursor(Some(Align::BOTTOM));
-                }
-              });
-            });
-            self.show_settings = open;
-        }
+        self.settings_window(ctx);
         self.install_window(ctx);
         self.jcard_window(ctx);
         self.poll_self_update(ctx);
         self.update_window(ctx);
 
-        if self.show_help {
-            let mut open = true;
-            egui::Window::new("Help").open(&mut open).collapsible(false).default_width(520.0).show(ctx, |ui| {
-                // Bugs and ideas: at the top, so it's easy to find.
-                egui::Frame::new().fill(PANEL2).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new("Report a bug or ask for a feature").strong().size(15.0));
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!(
-                                "Disc Harbor {} is beta software, free to use and offered without support. Found a problem or have an idea? Tell us on GitHub (a free GitHub account is needed); say which recorder you used and what happened.",
-                                env!("CARGO_PKG_VERSION")
-                            ))
-                            .color(DIM),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(RichText::new("Report a bug or ask for a feature").color(BG).strong()).fill(ACCENT)).on_hover_text(ISSUES_URL).clicked() {
-                            crate::install::open_web(ISSUES_URL);
-                        }
-                        if ui.button("Buy me a coffee").on_hover_text(COFFEE_URL).clicked() {
-                            crate::install::open_web(COFFEE_URL);
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
-                    ui.label(RichText::new("Connecting a recorder").strong().size(15.0));
-                    ui.label("1. Plug the recorder in with its USB cable, switch it on and insert a disc.");
-                    ui.label("2. Windows: the recorder needs the generic \"WinUSB\" driver once. When you plug it in for the first time, Disc Harbor offers a \"Set up USB driver\" button: it attaches the WinUSB driver that comes with Windows (choose Yes when Windows asks). No extra tools, old Sony software or Sony drivers are needed.");
-                    ui.label("3. macOS: works without drivers.  Linux: run install.sh from the download once; it adds the permission rule that lets the app use MiniDisc recorders.");
-                    ui.label("4. Press Connect. If nothing is found, press \"USB devices\" on the main screen: it lists everything Windows sees, and has a \"Set up driver\" button next to any device without a driver (the recorder shows as \"Unknown device\", problem code 28).");
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("What works").strong().size(15.0));
-                    ui.label("- See the disc: title, tracks, groups, times and free space.\n- Record music from MP3, FLAC, WAV, OGG or M4A in SP.\n- LP2 / LP4 with the built-in open-source encoder (atracdenc), or from files that are already ATRAC.\n- Gapless albums: tracks that follow on in an album play straight through, with no gap or click (the \"Gapless albums\" switch under the record mode).\n- Rename the disc and tracks, delete, move, group, erase.\n- Play, pause, stop, skip and eject.\n- Copy tracks back to the computer (Sony MZ-RH1 only - other recorders block this).\n- Rip CDs into My Music (Windows and Linux): open the \"Add\" tab; ripping carries on while you use the rest of the app. Titles and covers are looked up online, tracks are saved as FLAC or WAV with their titles and cover, and \"Rip and send\" records them onto the disc straight after.\n- Record records and tapes (My Music › Add › Line in) from a line-in or USB deck, or everything the computer plays (on Windows also one app's sound), cut into tracks and saved into My Music.\n- Clean up library: fix names, find albums and covers, sort folders. Duplicates, leftovers and tracks you delete go to Disc Harbor's Recycle Bin (a \"_Set aside by Disc Harbor\" folder in your music folder) until you press Empty Recycle Bin.\n- Update now (Windows and Linux): when a new version is out, install it from inside the app. It waits while music is being sent, recorded or ripped.\n- Label maker (on the recorder's tab): print a J-card for the case and stick-on labels for the disc, filled in from the disc with its cover found for you; or right-click an album in My Music for \"Label maker for this album...\". Several discs share a page; print it, or save it as a PDF.\n- Network folders (Windows and Linux): My Music › Add › \"Add network folder\" adds music from a NAS by its address.");
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Not supported").strong().size(15.0));
-                    ui.label("- Writing PCM and ATRAC to Hi-MD discs on macOS (Windows and Linux only for now; \"MP3 as is\" works on a Mac too).\n- Copying protected tracks off Hi-MD discs.\n- Old protected music libraries (OpenMG) from the original software.");
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Hi-MD discs").strong().size(15.0));
-                    ui.label("A Hi-MD recorder with a Hi-MD disc (or a disc formatted as Hi-MD) shows up on the computer as a drive, and gets its own tab here. Disc Harbor writes PCM, ATRAC3plus, LP2 and LP4 tracks straight onto it, and MP3 files exactly as they are (\"MP3 as is\": nothing is converted or lost, and Windows doesn't ask for an administrator). Only newer Hi-MD recorders (from about 2005, such as the MZ-RH10, MZ-NH1 and MZ-RH1) play MP3; older ones like the MZ-NH700 list MP3 tracks but can't play them.");
-                    ui.label("Web MiniDisc Pro talks about \"restricted\" and \"unrestricted\" Hi-MD modes. Disc Harbor uses neither: it uses full Hi-MD access without exploits, the same approach as ElectronWMD. The recorder stays a normal Windows drive, and Sony's sign-in for the disc goes through Windows' own disc commands. Writing is not limited the way restricted mode is, and there is no firmware trick to load, no Zadig and no special \"HiMD\" USB device (VID 5341). Windows asks once for permission (admin) when a batch is written; Linux asks for your password when it has opened the disc read-only.");
-                    ui.label("Safety: before each change, a copy of the disc's track list is kept on this computer. If the recorder can't be asked to sign the change, the disc is put back the way it was. Every Hi-MD write and erase is noted in a log, which helps work out any problem.");
-                    if let Some(dir) = crate::himd_write::safety_dir() {
-                        if ui.button("Open the Hi-MD log and backups").clicked() {
-                            let _ = std::fs::create_dir_all(&dir);
-                            crate::himd::open_in_file_browser(&dir);
-                        }
-                    }
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Tips").strong().size(15.0));
-                    ui.label("- Shift-click and Ctrl-click select several tracks. Ctrl+A selects all music.\n- Double-click a disc track or press F2 to rename it; Del deletes.\n- Right-click a disc track to play from there.");
-                });
-            });
-            self.show_help = open;
-        }
+        self.help_window(ctx);
     }
 
     fn handle_screenshot(&mut self, ctx: &egui::Context) {

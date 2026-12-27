@@ -13,8 +13,8 @@ Disc Harbor is a free music manager for MiniDisc recorders. It sends your music 
 | **My Music** (left) | Your music library: browse it, search it, listen to it, and add music, CDs and recordings. |
 | **Middle column** | Choose the **record mode** (SP, LP2, LP4, or the Hi-MD formats), turn **Gapless albums** on or off, and press **Send**. It shows how much the selected music needs and how much space is left. |
 | **Recorder** (right) | One tab per connected recorder: the disc's title, tracks, groups and free space, with buttons to play, rename, move, group, delete and erase. |
-| **Log** (bottom) | Recorders connecting, errors and other news. **Copy** puts it on the clipboard for a bug report. |
-| **Top right** | **Settings**, **Help**, and "Update available" when a new version is out. |
+| **Log** (bottom) | Recorders connecting, errors and other news. **Copy** puts it on the clipboard for a bug report. **Hide** folds it to one line for more room (it starts folded on a short screen, such as a laptop's): the latest news stays on that line, new errors show there in red with a count, and clicking it (or **Show log**) opens the whole log again. |
+| **Top right** | **Settings** (in tabs: My Music, Sending to disc, Ripping CDs, App and updates), **Help** (in tabs: Getting started, What it can do, Hi-MD discs, Problems and support, each linking to the pages of this guide), and "Update available" when a new version is out. |
 
 ## Start here
 

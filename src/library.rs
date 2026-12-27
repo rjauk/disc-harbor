@@ -267,6 +267,9 @@ pub struct Settings {
     pub hide_compilations: bool,
     /// Artists view: also list each artist's songs on compilations.
     pub compilation_songs: bool,
+    /// The log at the bottom shown in full (else one summary line). None:
+    /// not chosen yet, so it's open on a tall window and folded on a short one.
+    pub log_open: Option<bool>,
     /// "Install on this computer" was answered with "Don't ask again".
     pub install_dismissed: bool,
     /// Send tracks that follow on in an album so the music runs on without a gap.
@@ -309,6 +312,7 @@ impl Default for Settings {
             acoustid_key: String::new(),
             hide_compilations: false,
             compilation_songs: false,
+            log_open: None,
             install_dismissed: false,
             gapless: false,
             update_check: true,
@@ -754,6 +758,37 @@ pub fn load_file(path: &Path) -> Option<LibTrack> {
         },
         atrac,
     })
+}
+
+/// Tracks found by a check, put into the list on screen while it runs: new
+/// files are added at the end, changed ones replace their old entry in
+/// place (so positions and the selection hold), unchanged ones are left
+/// alone. True when the list changed.
+pub fn merge_found(library: &mut Vec<LibTrack>, found: Vec<LibTrack>) -> bool {
+    let at: std::collections::HashMap<PathBuf, usize> = library.iter().enumerate().filter_map(|(i, t)| Some((t.path.clone()?, i))).collect();
+    let mut changed = false;
+    for t in found {
+        match t.path.as_ref().and_then(|p| at.get(p)) {
+            Some(&i) => {
+                let old = &library[i];
+                let differs = old.size != t.size
+                    || old.mtime != t.mtime
+                    || old.tags_v != t.tags_v
+                    || old.title != t.title
+                    || old.artist != t.artist
+                    || old.album != t.album;
+                if differs {
+                    library[i] = t;
+                    changed = true;
+                }
+            }
+            None => {
+                library.push(t);
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 /// Files read at once while scanning: a network share answers each file
@@ -1329,6 +1364,38 @@ pub fn gapless_runs(tracks: &[&LibTrack]) -> Vec<Option<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_shows_new_and_changed_tracks_as_they_come() {
+        let t = |name: &str, size: u64| LibTrack {
+            path: Some(PathBuf::from(format!("/music/{name}.flac"))),
+            title: name.into(),
+            artist: "A".into(),
+            album: "B".into(),
+            disc_no: 0,
+            track_no: 1,
+            secs: 200.0,
+            kind: "FLAC".into(),
+            atrac: None,
+            size,
+            mtime: 1,
+            tags_v: TAGS_VERSION,
+            album_artist: String::new(),
+            compilation: false,
+        };
+        let mut lib = vec![t("one", 10), t("two", 20)];
+        // Unchanged files found again: nothing to do.
+        assert!(!merge_found(&mut lib, vec![t("two", 20), t("one", 10)]));
+        assert_eq!(lib.len(), 2);
+        // A new file joins the list straight away; a changed one is updated
+        // where it is, so positions (and the selection) hold.
+        assert!(merge_found(&mut lib, vec![t("three", 30), t("one", 11)]));
+        let names: Vec<(&str, u64)> = lib.iter().map(|t| (t.title.as_str(), t.size)).collect();
+        assert_eq!(names, [("one", 11), ("two", 20), ("three", 30)]);
+        // In batches: a later batch knows about the earlier one.
+        assert!(!merge_found(&mut lib, vec![t("three", 30)]));
+        assert_eq!(lib.len(), 3);
+    }
 
     #[test]
     fn finds_tracks_that_follow_on() {

@@ -28,7 +28,7 @@ Disc Harbor is busy: the reason is shown next to the button (music being sent, a
 
 ## Useful files
 
-- **The Log** at the bottom of the window: press **Copy** to put it on the clipboard.
+- **The Log** at the bottom of the window: press **Copy** to put it on the clipboard. If it's folded to one line, click that line or **Show log** first.
 - **crash.log**: if Disc Harbor ever crashes, it writes what happened to `crash.log` in its settings folder (`%APPDATA%\DiscHarbor` on Windows, `~/.config/DiscHarbor` on Linux).
 - **Clean-up logs**: **Clean up library › Open the clean-up logs**.
 - **Hi-MD log**: **Help › Open the Hi-MD log and backups**.

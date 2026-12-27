@@ -1,6 +1,15 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.7
+## What's new in 0.1.8
+
+- **New music shows up while a rescan runs.** Adding a folder (such as a NAS) to a library that already has music used to show the new tracks only when the whole check had finished, which could take half an hour on a big share. Now new and changed tracks appear in My Music as they're found, a batch twice a second, and **Stop** keeps everything found so far.
+- **Settings in tabs.** Settings is split into **My Music**, **Sending to disc**, **Ripping CDs** and **App and updates**, instead of one long list.
+- **Help in tabs, linked to the user guide.** Help has **Getting started**, **What it can do**, **Hi-MD discs** and **Problems and support** tabs, an **Open the user guide** button, and links to the matching [user guide](https://github.com/rjauk/disc-harbor/wiki) page for each feature.
+- **A log that folds away.** **Hide** folds the log at the bottom to one line for more room, which helps on laptop screens (it starts folded on short screens). The latest news stays on that line, new errors show there in red with a count, and clicking it opens the whole log again.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.8 is out (Windows and Linux).
+
+## What was new in 0.1.7
 
 - **Labels for any album in My Music.** Right-click an album's name (in the Albums or Artists view, or its title or front cover in Cover Art) and choose **Label maker for this album...**. The J-card and disc label are filled in from the album's tags: the album, artist, track list with times, "CD 1"/"CD 2" headings on multi-CD albums, each track's artist on compilations, and the cover. Each album's design is kept.
 - **Fill, whole picture.** A new choice for the J-card's front and the disc label: the whole cover is shown, so lettering near its edges isn't cut off, and the gaps around it are filled with the cover's own edges, softly blurred so it blends in. "Fill the front" and "Fill the label" are still there and are still the default.
@@ -11,8 +20,6 @@
 - **Better line-in recording on Linux.** Each input and connector (Line In, Microphone) is listed as the desktop's sound settings show it, with its input volume beside the level meter, and everything the computer plays can be recorded. It needs `pactl` and `parec` (`pulseaudio-utils`).
 
 These are new and haven't been tested on many computers yet, especially network folders and CD ripping and recording on Linux. Please [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose) if something doesn't work.
-
-Updating from 0.1.5 or 0.1.6: press **Update now** when Disc Harbor says 0.1.7 is out (Windows and Linux).
 
 ## What was new in 0.1.6
 
