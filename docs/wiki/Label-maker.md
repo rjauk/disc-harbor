@@ -50,7 +50,7 @@ The styles follow the common MiniDisc case template, all 73 mm tall:
 
 A disc label is three pieces that together make up the whole label:
 
-- the **main label**, 70 × 65 mm, with rounded corners that follow the disc's, and a cut-out on its right where the small labels go;
+- the **main label**, 70 × 66 mm, with rounded corners that follow the disc's, and a cut-out on its right where the small labels go, starting 23.5 mm from the top and ending 5 mm from the bottom;
 - the **shutter label**, 26 × 18 mm, rounded on its left side, for the metal shutter;
 - the **recess label**, 25 × 17 mm, rounded on its left side, for the recess below the shutter. It lines up with the shutter label on the left and stops short on the right, because the shutter slides down over the recess.
 
@@ -59,7 +59,7 @@ The cut-out is 1 mm bigger than the small labels all round, as the shutter moves
 | Page | What's on it |
 |---|---|
 | **Picture and names** | The picture (**Fill the label**, or **Fill, whole picture** to keep lettering at its edges, as on the J-card), the album and artist, whether the names run across the label (at the top, or at the bottom running on into the recess label), and what the small labels show. |
-| **Sizes** | The width, height and corners of each piece, where the small labels sit, and the room around them. Switch a piece off to leave it out. **Usual sizes and settings** puts it all back. |
+| **Sizes** | The width, height and corners of each piece, where the small labels sit, and the room around them. Switch a piece off to leave it out. **Usual sizes and settings** puts it all back. A label saved with the old usual sizes (before version 0.1.11: 65 mm high, cut-out from 20 mm) opens with the new ones; sizes you set yourself are kept. |
 | **Colours** | The typeface and colours, shared with the J-card. |
 
 The preview shows the label **stuck on the disc** (with the metal shutter and the recess showing through the gaps) and **as printed**, with the lines to cut along.

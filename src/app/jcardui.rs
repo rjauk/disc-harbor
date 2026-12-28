@@ -1061,7 +1061,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             if labels {
-                if ui.small_button("Usual sizes and settings").on_hover_text("Put the label back as it starts: 70 × 65 mm, with 26 × 18 and 25 × 17 mm pieces for the shutter and recess").clicked() {
+                if ui.small_button("Usual sizes and settings").on_hover_text("Put the label back as it starts: 70 × 66 mm, with 26 × 18 and 25 × 17 mm pieces for the shutter and recess").clicked() {
                     self.jcard.label = DiscLabel::default();
                 }
             } else if {

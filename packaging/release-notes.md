@@ -1,6 +1,14 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.10
+## What's new in 0.1.11
+
+- **Disc labels fit better.** The usual disc label is now 70 × 66 mm (was 65 mm high), and its cut-out for the shutter and recess labels starts 23.5 mm from the top and ends 5 mm from the bottom. The shutter (26 × 18 mm) and recess (25 × 17 mm) labels are the same size as before. Labels saved with the old usual sizes move to the new ones; labels whose sizes you changed yourself are kept as they are.
+- **The user guide is up to date** with everything new in 0.1.10: editing and copying back Hi-MD discs, how long a recorder takes to appear, discs loading by themselves, disconnecting with several recorders, and what to do if a Hi-MD Walkman stays at "getting ready". See the [user guide](https://github.com/rjauk/disc-harbor/wiki).
+- **The Mac download is no longer left out when GitHub has no Mac free.** It's added to the release by itself once a Mac is available, sometimes a few hours later.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.11 is out (Windows and Linux).
+
+## What was new in 0.1.10
 
 - **Edit Hi-MD discs like Net MD discs.** The Hi-MD tab now has the same track tools: **Rename**, **Name from album...**, **Move up**, **Move down**, **Delete**, **Make group**, **Ungroup** and **Save to PC**. Select tracks with a click, Ctrl-click or Shift-click; Del and F2 work too. Groups show as headings in the track list. These edits only change the disc's track list, so Windows doesn't ask for permission. Deleting the most recently added tracks frees their space straight away.
 - **Copy Hi-MD tracks back to the computer.** **Save to PC** works with every Hi-MD recorder, not just the MZ-RH1: PCM comes back as a WAV file, LP2/LP4 as an ATRAC3 WAV file, Hi-SP/Hi-LP as an OMA file and MP3 as the MP3 it was. Several tracks can be saved at once.
@@ -14,8 +22,6 @@
 - **Copes with a slow or patchy network folder.** When several tracks are sent, the music for the next one or two is read in the background while the track before is converted or recorded, so a slow NAS no longer holds up every track (Net MD and Hi-MD). While a file is read, the track shows "Reading the music file" with how far it has got. If the network drops out for a moment, Disc Harbor waits and tries again for about half a minute before giving up. The activity log notes when a folder is reading slowly, and when each Net MD track is recorded.
 - **No more read error at the end of network files.** On Linux, network folders answer "Invalid argument" when asked to read at the very end of a file. Disc Harbor now treats that as the end of the file, so sending and previewing don't fail or pause there.
 - **Clearer finishing step on Hi-MD.** While the recorder saves the music onto the disc and signs it (it can take half a minute), the window says so, and the activity log times each step.
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.10 is out (Windows and Linux).
 
 ## What was new in 0.1.9
 

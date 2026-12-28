@@ -5,9 +5,10 @@
 //! shutter moves), and together the three make up the whole design, the
 //! picture and names carrying on across them.
 //!
-//! The usual sizes: the main label 70 × 65 mm with rounded corners that
-//! follow the disc's; the shutter label 26 × 18 mm and the recess label
-//! 25 × 17 mm, rounded on their left side; 1 mm of room around them. Every
+//! The usual sizes: the main label 70 × 66 mm with rounded corners that
+//! follow the disc's, its cut-out 23.5 mm from the top and 5 mm from the
+//! bottom; the shutter label 26 × 18 mm and the recess label 25 × 17 mm,
+//! rounded on their left side; 1 mm of room around them. Every
 //! size can be changed. They're printed as they go on the disc, so the
 //! sheet shows the finished label.
 //!
@@ -69,7 +70,7 @@ pub struct Piece {
 
 impl Default for Piece {
     fn default() -> Self {
-        Self { on: true, w: 70.0, h: 65.0, r: 3.0, top: 0.0, right: 0.0, left: 0.0 }
+        Self { on: true, w: 70.0, h: 66.0, r: 3.0, top: 0.0, right: 0.0, left: 0.0 }
     }
 }
 
@@ -116,8 +117,10 @@ impl Default for DiscLabel {
     fn default() -> Self {
         Self {
             main: Piece::default(),
-            shutter: Piece { on: true, w: 26.0, h: 18.0, r: 2.0, top: 21.0, right: 0.0, left: 0.0 },
-            recess: Piece { on: true, w: 25.0, h: 17.0, r: 2.0, top: 40.5, right: 0.0, left: 0.0 },
+            // With the 1 mm gap: the main label's cut-out starts 23.5 mm
+            // from its top and ends 5 mm from its bottom.
+            shutter: Piece { on: true, w: 26.0, h: 18.0, r: 2.0, top: 24.5, right: 0.0, left: 0.0 },
+            recess: Piece { on: true, w: 25.0, h: 17.0, r: 2.0, top: 43.0, right: 0.0, left: 0.0 },
             gap: 1.0,
             show_cover: true,
             whole_picture: false,
@@ -130,6 +133,24 @@ impl Default for DiscLabel {
 }
 
 impl DiscLabel {
+    /// A label saved with the sizes that were the usual ones up to 0.1.10
+    /// (65 mm high, cut-out 20 mm from the top) gets today's usual sizes;
+    /// one with sizes of its own is left as it is.
+    pub fn upgraded(mut self) -> Self {
+        let old = self.main.h == 65.0 && self.shutter.top == 21.0 && self.recess.top == 40.5;
+        let usual = DiscLabel::default();
+        let same_pieces = self.main.w == usual.main.w
+            && (self.shutter.w, self.shutter.h) == (usual.shutter.w, usual.shutter.h)
+            && (self.recess.w, self.recess.h) == (usual.recess.w, usual.recess.h)
+            && self.gap == usual.gap;
+        if old && same_pieces {
+            self.main.h = usual.main.h;
+            self.shutter.top = usual.shutter.top;
+            self.recess.top = usual.recess.top;
+        }
+        self
+    }
+
     pub fn piece(&self, k: PieceKind) -> &Piece {
         match k {
             PieceKind::Main => &self.main,
@@ -404,24 +425,42 @@ mod tests {
     #[test]
     fn the_usual_sizes() {
         let l = DiscLabel::default();
-        assert_eq!((l.main.w, l.main.h), (70.0, 65.0));
+        assert_eq!((l.main.w, l.main.h), (70.0, 66.0));
         assert_eq!((l.shutter.w, l.shutter.h), (26.0, 18.0));
         assert_eq!((l.recess.w, l.recess.h), (25.0, 17.0));
         // Printed together as they go on the disc: the main label's size.
-        assert_eq!(l.size(), (70.0, 65.0));
+        assert_eq!(l.size(), (70.0, 66.0));
         for (k, x, y) in l.on_disc() {
             let p = l.piece(k);
-            assert!(x >= 0.0 && y >= 0.0 && x + p.w <= 70.01 && y + p.h <= 65.01, "{k:?}");
+            assert!(x >= 0.0 && y >= 0.0 && x + p.w <= 70.01 && y + p.h <= 66.01, "{k:?}");
         }
+        // The cut-out: 23.5 mm from the top, 5 mm from the bottom.
+        let (_, top, bottom) = l.notch().unwrap();
+        assert_eq!((top, l.main.h - bottom), (23.5, 5.0));
+    }
+
+    #[test]
+    fn labels_saved_with_the_old_usual_sizes_get_the_new_ones() {
+        let mut old = DiscLabel::default();
+        old.main.h = 65.0;
+        old.shutter.top = 21.0;
+        old.recess.top = 40.5;
+        old.show_cover = false;
+        let up = old.clone().upgraded();
+        assert_eq!(up, DiscLabel { show_cover: false, ..DiscLabel::default() });
+        // Sizes of its own are kept.
+        let mut own = old;
+        own.main.w = 68.0;
+        assert_eq!(own.clone().upgraded(), own);
     }
 
     #[test]
     fn the_main_label_has_room_cut_out_for_the_small_ones() {
         let l = DiscLabel::default();
         let (left, top, bottom) = l.notch().unwrap();
-        assert_eq!((left, top, bottom), (70.0 - 26.0 - 1.0, 20.0, 40.5 + 17.0 + 1.0));
+        assert_eq!((left, top, bottom), (70.0 - 26.0 - 1.0, 23.5, 43.0 + 17.0 + 1.0));
         let main = shape::area(&l.outline(PieceKind::Main)).abs();
-        let whole = shape::area(&shape::rounded(0.0, 0.0, 70.0, 65.0, [3.0; 4])).abs();
+        let whole = shape::area(&shape::rounded(0.0, 0.0, 70.0, 66.0, [3.0; 4])).abs();
         let small = |k| shape::area(&l.outline(k)).abs();
         // Taken away: more than the small labels cover (the room around them).
         assert!(whole - main > small(PieceKind::Shutter) + small(PieceKind::Recess) + 20.0, "{}", whole - main);
@@ -431,7 +470,7 @@ mod tests {
         let spots = alone.printed();
         assert_eq!(spots[0], (PieceKind::Shutter, 0.0, 0.0));
         // Lined up on the left: the recess label stops 1 mm short on the right.
-        assert_eq!(spots[1], (PieceKind::Recess, 0.0, 19.5));
+        assert_eq!(spots[1], (PieceKind::Recess, 0.0, 18.5));
         let (sx, _) = l.spot(PieceKind::Shutter);
         let (rx, _) = l.spot(PieceKind::Recess);
         assert_eq!((sx, rx), (44.0, 44.0));

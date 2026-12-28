@@ -7,6 +7,11 @@
 - **Linux:** run `./install.sh` and accept the USB permission rule, then unplug the recorder and plug it in again.
 - Press **Connect** (or **Look for recorders**) again.
 - A Hi-MD recorder with a Hi-MD disc doesn't connect as Net MD: it appears as a drive with a **Hi-MD mode** tab. See [Hi-MD discs](Hi-MD-discs).
+- After plugging in, give it up to about 30 seconds: the recorder reads its disc first. **Find recorders** shows a "getting ready" card with a timer meanwhile.
+
+## A Hi-MD Walkman stays at "getting ready"
+
+If a Walkman in Hi-MD mode sits at "plugged in and getting ready" and never gets a tab, Windows may have given it the WinUSB driver (the one Net MD recorders use) instead of its own USB storage driver, so it can't become a drive. **Find recorders** then says **"(model) (Hi-MD mode) can't show up as a drive"**. Press **Put its own driver back** and choose **Yes** when Windows asks: Windows sets the Walkman up again as a drive, and its tab opens. Or plug it into a different USB socket (Windows keeps drivers for each socket separately). **USB devices** shows the same button next to the Walkman.
 
 ## LP2 and LP4 are greyed out
 

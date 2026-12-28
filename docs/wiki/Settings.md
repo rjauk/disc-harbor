@@ -53,7 +53,7 @@ Install Disc Harbor on this computer (Start menu and, if you like, desktop short
 
 ### Activity log
 
-A file recording what Disc Harbor does, step by step: music folders being checked, network folders connecting, music being read and converted, the Hi-MD writer starting and how far it got, cancels, and every message from the log at the bottom of the window. It's there for working out problems afterwards, even after the app has been closed.
+A file recording what Disc Harbor does, step by step: recorders appearing on and going from USB (and how long each took to open its tab), discs loading, music folders being checked, network folders connecting, music being read and converted, the Hi-MD writer starting and how far it got, cancels, and every message from the log at the bottom of the window. It's there for working out problems afterwards, even after the app has been closed.
 
 - **Record** chooses how much goes in: **Errors only**, **Errors and warnings**, **Errors, warnings and what happens** (the usual), or **Everything, step by step** (for finding a problem; set it back afterwards).
 - **Open the log folder** shows the files. The current one is `activity.log`; at 2 MB it's renamed `activity.1.log` and a new one started, keeping the newest five (about 10 MB at most).

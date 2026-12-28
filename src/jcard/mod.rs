@@ -445,7 +445,7 @@ pub fn saved_design(key: &str) -> Option<Card> {
 
 /// The disc label as it was left for this disc.
 pub fn saved_label(key: &str) -> Option<label::DiscLabel> {
-    designs()?.labels.get(key).cloned()
+    designs()?.labels.get(key).cloned().map(label::DiscLabel::upgraded)
 }
 
 /// Keep the card and the disc label for this disc.

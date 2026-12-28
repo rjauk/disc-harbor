@@ -10,6 +10,8 @@ Download the file for your computer from the [latest release](https://github.com
 
 `SHA256SUMS.txt` on the same page lets you check a download arrived intact.
 
+The Mac download is sometimes added to a release a few hours after the others (GitHub's Macs, which build it, are often busy). If a new release has no `.dmg` yet, check back later, or use the previous version's for now.
+
 ## Windows
 
 1. Unzip the download. Keep **disc-harbor-himd.exe** (the Hi-MD writer) in the same folder as **Disc Harbor.exe**.
