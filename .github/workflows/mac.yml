@@ -1,0 +1,123 @@
+# Fills in a release's Mac download when GitHub had no Mac free for it.
+#
+# - Every 6 hours it looks at the newest release (draft or published). If
+#   that release is less than two weeks old and has no .dmg, and its own
+#   build isn't still trying, it builds the Mac version and adds it, with
+#   its line in SHA256SUMS.txt.
+# - Or start it by hand: Actions › Mac download › Run workflow, optionally
+#   with a tag such as v0.1.10 (that release's .dmg is then rebuilt even if
+#   it has one).
+#
+# The Mac it builds on is GitHub's (macos-latest) unless the repository
+# variable MAC_RUNNER names another, such as a Mac of our own set up as a
+# GitHub runner (see release.yml).
+
+name: Mac download
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (empty: the newest release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# One at a time, and a waiting one isn't thrown away.
+concurrency:
+  group: mac-download
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Does a release need its Mac download?
+    runs-on: ubuntu-latest
+    # Drafts are only visible with write access.
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      tag: ${{ steps.look.outputs.tag }}
+      needed: ${{ steps.look.outputs.needed }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ASKED: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$ASKED"
+          if [ -z "$tag" ]; then
+            tag="$(gh release list --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          fi
+          needed=false
+          if [ -z "$tag" ]; then
+            echo "No releases yet."
+          elif [ -n "$ASKED" ]; then
+            echo "Building the Mac download for $tag, as asked."
+            needed=true
+          else
+            dmgs="$(gh release view "$tag" --json assets --jq '[.assets[].name | select(endswith(".dmg"))] | length')"
+            recent="$(gh release view "$tag" --json createdAt --jq '(now - (.createdAt | fromdateiso8601)) < 1209600')"
+            # The release's own build may still be waiting for a Mac (for up
+            # to two hours we let it, after that we try as well).
+            waiting="$(gh run list --workflow release.yml --branch "$tag" --json status,createdAt \
+              --jq '[.[] | select(.status != "completed" and (now - (.createdAt | fromdateiso8601)) < 7200)] | length')"
+            if [ "$dmgs" != "0" ]; then
+              echo "$tag already has its Mac download."
+            elif [ "$recent" != "true" ]; then
+              echo "$tag is more than two weeks old; start this by hand to build its Mac download."
+            elif [ "$waiting" != "0" ]; then
+              echo "$tag's own build is still running; trying again later."
+            else
+              echo "$tag has no Mac download: building it."
+              needed=true
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
+  macos:
+    name: macOS (Apple silicon + Intel)
+    needs: check
+    if: ${{ needs.check.outputs.needed == 'true' }}
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package
+        run: bash packaging/package-macos.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/*.dmg
+          retention-days: 7
+
+  attach:
+    name: Add the Mac download to the release
+    needs: [check, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos
+          path: mac
+      - name: Attach the .dmg and its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash packaging/attach-mac.sh "${{ needs.check.outputs.tag }}" mac/*.dmg

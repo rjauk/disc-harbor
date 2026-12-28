@@ -7,10 +7,19 @@
 #   then a GitHub Release is drafted with the downloads attached.
 #   Check it and press "Publish release" on the Releases page.
 #
-# macOS is back on, but GitHub has at times had no Mac free ("not acquired
-# by Runner ... capacity constraints"). So a release only waits for Windows
-# and Linux to succeed: the Mac download is attached when its build worked,
-# and left out (without blocking the release) when it didn't.
+# GitHub often has no Mac free ("not acquired by Runner ... capacity
+# constraints"), and a Mac build can sit queued for hours. So:
+# - The Mac is only built for a version tag or when started by hand, not
+#   for every push (fewer runs waiting for a Mac, fewer red crosses).
+# - The release is drafted as soon as Windows and Linux are done; it never
+#   waits for the Mac. The Mac download is added to the release (draft or
+#   already published) whenever its build finishes.
+# - If the Mac build didn't happen, mac.yml tries again by itself every few
+#   hours, and can be started by hand (Actions › Mac download › Run workflow).
+# - Once there's a Mac of our own set up as a GitHub runner, set the
+#   repository variable MAC_RUNNER (Settings › Secrets and variables ›
+#   Actions › Variables) to its label, e.g. "self-hosted", and both
+#   workflows build on it instead of waiting for GitHub's Macs.
 #
 # See packaging/DISTRIBUTING.md.
 
@@ -79,7 +88,8 @@ jobs:
 
   macos:
     name: macOS (Apple silicon + Intel)
-    runs-on: macos-latest
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
     # A normal build takes about 10 minutes; don't hang on a stuck Mac.
     timeout-minutes: 45
     steps:
@@ -98,12 +108,10 @@ jobs:
 
   release:
     name: Draft the GitHub release
-    # Waits for all three, but only Windows and Linux have to succeed: a
-    # missing or failed Mac build leaves the .dmg out instead of blocking.
-    needs: [windows, linux, macos]
-    if: >-
-      ${{ always() && startsWith(github.ref, 'refs/tags/v')
-      && needs.windows.result == 'success' && needs.linux.result == 'success' }}
+    # Only Windows and Linux: the Mac download is added by "mac-release"
+    # below when (and if) its build finishes.
+    needs: [windows, linux]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -118,15 +126,16 @@ jobs:
           fi
       - uses: actions/download-artifact@v8
         with:
+          name: windows
           path: downloads
-          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+          path: downloads
       # The Windows download carries atracdenc (LGPL-2.1): its source goes
       # next to it, from its author's release of the same version.
       - name: atracdenc's source code
         run: curl -fsSL -o downloads/atracdenc-0.2.3-source.tar.xz https://github.com/dcherednik/atracdenc/releases/download/0.2.3/atracdenc-0.2.3.tar.xz
-      - name: Note a missing Mac download
-        if: ${{ needs.macos.result != 'success' }}
-        run: echo "::warning::The macOS build didn't finish (${{ needs.macos.result }}), so this release has no .dmg."
       - name: Checksums
         run: cd downloads && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
@@ -135,3 +144,24 @@ jobs:
           name: Disc Harbor ${{ github.ref_name }}
           body_path: packaging/release-notes.md
           files: downloads/*
+
+  mac-release:
+    name: Add the Mac download to the release
+    needs: [macos, release]
+    if: >-
+      ${{ always() && startsWith(github.ref, 'refs/tags/v')
+      && needs.macos.result == 'success' && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos
+          path: mac
+      - name: Attach the .dmg and its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash packaging/attach-mac.sh "$GITHUB_REF_NAME" mac/*.dmg

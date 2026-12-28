@@ -6,10 +6,15 @@ Windows, Linux and Mac versions are built by **GitHub Actions**, GitHub's
 free build service, every time you upload a change and, when you mark a new
 version, it makes a download page with the files.
 
-> GitHub has at times had no Mac free to build on. So a release only needs
-> the Windows and Linux builds to succeed: the Mac download is attached when
-> its build worked, and left out (with a warning on the build page) when it
-> didn't, instead of holding up the release.
+> GitHub often has no Mac free to build on. So a release is drafted as soon
+> as the Windows and Linux builds are done, without waiting for the Mac. The
+> Mac download is added to the release (even one already published) when
+> its build finishes. If it doesn't, the **Mac download** build tries again
+> by itself every 6 hours for two weeks, and can be started by hand:
+> **Actions › Mac download › Run workflow**. Ordinary uploads don't build
+> the Mac version, only new versions do. With a Mac of our own set up as a
+> GitHub runner, set the repository variable `MAC_RUNNER` to its label and
+> the Mac builds run there instead.
 
 ## One-time set-up
 
@@ -25,8 +30,8 @@ version, it makes a download page with the files.
    programs, the screenshots, and `.cargo/config.toml` (it holds this
    computer's Windows user name).
 4. On github.com, open the project's **Actions** tab: a build named
-   *Build and release* starts with each upload. A green tick means all
-   three systems built; the packages are under the run's **Artifacts** for
+   *Build and release* starts with each upload. A green tick means it
+   built (Windows and Linux; the Mac too for a new version); the packages are under the run's **Artifacts** for
    a week, handy for trying a Mac or Linux build before releasing it.
 
 ### Or: let the assistant do the uploading (no GitHub Desktop needed)
