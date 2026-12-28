@@ -21,7 +21,8 @@ The encoder wasn't found. Hover over the greyed-out mode or the "How to turn on.
 - **MP3 tracks don't play on the recorder:** only newer Hi-MD recorders (from about 2005) play MP3. Older ones list the tracks but can't play them. Use PCM or ATRAC3plus instead.
 - **"Finish the disc" appears:** the last write wasn't confirmed by the recorder. Press it to confirm the disc as it is now.
 - **Sending seems stuck at "Converting" or "Writing":** press **Cancel**; Disc Harbor now stops converting straight away, and stops the Hi-MD writer if it hasn't started writing yet, so **Disconnect** works again afterwards. To find out why it stuck, set **Settings › App and updates › Activity log** to **Everything, step by step**, try again, and attach `activity.log` to your report.
-- **"Reading the file failed" for music in a network folder:** the network folder stopped answering for a moment. Disc Harbor tries again a few times before giving up; if it keeps happening, check the connection to the NAS, or copy that music to the computer.
+- **"Reading the file failed" for music in a network folder:** the network folder stopped answering. Disc Harbor waits and tries again for about half a minute before giving up; if it keeps happening, check the connection to the NAS, or copy that music to the computer.
+- **Sending from a network folder is slow:** each track shows "Reading the music file" with how far it has got. When several tracks are sent, the next ones are read in the background while the one before is recorded, so only the first wait is a long one. The activity log says how fast the folder is reading (in KB/s).
 - **Help › Open the Hi-MD log and backups** opens the Hi-MD log (`himd-log.txt`) and the track-list backups kept before each change.
 
 ## Update now is greyed out

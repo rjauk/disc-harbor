@@ -110,6 +110,31 @@ pub fn encrypt_block(track_key: &[u8; 8], fragment_key: &[u8; 8], block_key: &[u
     cbc_encrypt(&main, iv, audio)
 }
 
+/// A track's key, unwrapped from its track list entry.
+pub fn decrypt_track_key(wrapped: &[u8]) -> [u8; 8] {
+    let mut b = GenericArray::clone_from_slice(&wrapped[..8]);
+    tdes().decrypt_block(&mut b);
+    b.into()
+}
+
+/// Decrypt one block's audio (the reverse of `encrypt_block`). `audio` is a
+/// whole number of 8-byte pieces.
+pub fn decrypt_block(track_key: &[u8; 8], fragment_key: &[u8; 8], block_key: &[u8; 8], iv: &[u8; 8], audio: &[u8]) -> Vec<u8> {
+    let mut k = [0u8; 8];
+    for i in 0..8 {
+        k[i] = track_key[i] ^ fragment_key[i];
+    }
+    let main = des_encrypt(&k, block_key);
+    let mut prev = *iv;
+    let mut out = Vec::with_capacity(audio.len());
+    for c in audio.chunks_exact(8) {
+        let p = des_decrypt(&main, c);
+        out.extend(p.iter().zip(&prev).map(|(a, b)| a ^ b));
+        prev.copy_from_slice(c);
+    }
+    out
+}
+
 pub fn random8() -> [u8; 8] {
     let mut b = [0u8; 8];
     getrandom::getrandom(&mut b).expect("random numbers");

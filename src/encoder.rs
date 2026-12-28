@@ -132,11 +132,6 @@ pub fn encode_pcm(pcm: &[i16], kind: AtracKind, custom: &str) -> Result<Vec<u8>,
     Ok(data)
 }
 
-/// Encode a music file (any supported format).
-pub fn encode_file(path: &Path, kind: AtracKind, custom: &str) -> Result<Vec<u8>, String> {
-    let pcm = audio::decode_to_cd_pcm(path)?;
-    encode_pcm(&pcm, kind, custom)
-}
 
 /// Raw frames from an encoder run, with what the OMA header says about them.
 pub struct Encoded {

@@ -1,6 +1,6 @@
 # Hi-MD discs
 
-A Hi-MD recorder (such as the MZ-NH700, MZ-NH900, MZ-RH910, MZ-RH10, MZ-NH1 or MZ-RH1) in **Hi-MD mode**, with a 1 GB Hi-MD disc or a standard disc formatted as Hi-MD, shows up on the computer as a drive. Disc Harbor finds it and gives it a tab marked **Hi-MD mode**. You can see what's on the disc, write music to it, rename it and erase it, on **Windows and Linux**.
+A Hi-MD recorder (such as the MZ-NH700, MZ-NH900, MZ-RH910, MZ-RH10, MZ-NH1 or MZ-RH1) in **Hi-MD mode**, with a 1 GB Hi-MD disc or a standard disc formatted as Hi-MD, shows up on the computer as a drive. Disc Harbor finds it and gives it a tab marked **Hi-MD mode**. You can see what's on the disc, write music to it, rename, move, group and delete its tracks, copy them back to the computer, and erase it, on **Windows and Linux**.
 
 ![A Hi-MD disc in Disc Harbor, with the PCM record mode chosen](images/himd.png)
 
@@ -30,15 +30,28 @@ Select music in My Music, choose the mode and press **Send**, just as for Net MD
 
 At the end of each batch, Disc Harbor asks the recorder to confirm the disc ("Finishing the disc"). If that was ever interrupted, a **Finish the disc** button appears on the tab: it asks the recorder to confirm the disc as it is now.
 
+## Editing the disc
+
+Click a track to select it; Ctrl-click adds or removes one, and Shift-click selects a run. The buttons above the track list are the same as for a Net MD disc:
+
+- **Rename** (or F2, or double-click a track): change a track's title.
+- **Name from album...**: look the album up on MusicBrainz and name every track from it. A Hi-MD disc keeps accents.
+- **Move up** and **Move down**: change a track's place on the disc.
+- **Delete** (or the Del key): take the selected tracks off the disc. This can't be undone. When the deleted tracks were the last ones added, their space comes back straight away. The space of a track further up comes back once the tracks after it are deleted too, or the disc is erased: the music sits in one file on a Hi-MD disc, and Disc Harbor adds new tracks at its end.
+- **Make group**: put tracks that sit together into a named group. Its name is shown above them. **Ungroup** takes the selected tracks' group away (the tracks stay).
+- **Save to PC**: copy the selected tracks to a folder on this computer. PCM tracks are saved as WAV files, LP2 and LP4 as ATRAC3 WAV files, ATRAC3plus (Hi-SP, Hi-LP) as OMA files and MP3 tracks as the MP3 they were. This works with any Hi-MD recorder, for tracks recorded on the recorder and tracks sent from Disc Harbor.
+
+Renaming, moving, grouping and deleting only change the disc's track list, so the recorder doesn't have to sign anything and Windows doesn't ask for permission. Right-click a track for **Rename...**, **Save to PC...** and **Delete**.
+
 ## Other buttons on the Hi-MD tab
 
-- **Rename disc** and **Rename...** (right-click a track): change the disc's or a track's title.
+- **Rename disc** (or click the disc's title): change the disc's title.
 - **Erase disc**: erase every track and the title. Other files stored on the disc are kept. This can't be undone.
 - **Label maker...**: print a J-card for the case and stick-on labels for the disc (see [Label maker](Label-maker)).
 - **Make an SP disc...**: how to switch a recorder and disc back to standard MD format for SP, LP2 and LP4 (see [Sending music](Sending-music-to-a-MiniDisc#making-a-disc-that-plays-in-any-minidisc-player)).
 - **Look for a Net MD recorder**: for a standard disc, once the recorder has switched to Net MD mode.
 - **Open drive**: show the disc's drive in the file browser.
-- **Disconnect**: when you've finished, press this so the recorder stops its disc and can be unplugged (like "Safely remove" in Windows).
+- **Disconnect**: when you've finished, press this so the recorder stops its disc and can be unplugged (like "Safely remove" in Windows). A card walks you through the end of the session: **Save and stop the disc** while the recorder finishes, then **Please check the recorder has finished finalising the disc** (its screen shows "Accessing" while it does this; press **It's finished** once that has gone), then **Unplug the recorder**, then **All done** when it has been unplugged (on Windows Disc Harbor notices this by itself; elsewhere press **Done**). It also says how many tracks were recorded this session. If Windows says the recorder is still in use, close any window showing its files and press **Try again**.
 
 ## Safety
 
@@ -46,7 +59,7 @@ Before each change, a copy of the disc's track list is kept on this computer. If
 
 ## What isn't supported
 
-- Copying protected tracks off Hi-MD discs.
+- Copying back tracks that Sony's original software put on the disc with its own protection (OpenMG): Disc Harbor says it can't read their key.
 - Old protected music libraries (OpenMG) from Sony's original software.
 - Writing PCM and ATRAC on a Mac ("MP3 as is" works there).
 

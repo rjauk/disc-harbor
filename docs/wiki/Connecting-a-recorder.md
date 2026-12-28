@@ -34,5 +34,5 @@ Hi-MD recorders with a standard disc in MD format connect as normal Net MD recor
 ## Buttons on the recorder's tab
 
 - **Reload disc**: read the disc again (after swapping discs, for example).
-- **Disconnect** (Hi-MD): stop the disc so the recorder can be unplugged safely.
+- **Disconnect**: end the session. A card shows the recorder finishing up (a Hi-MD recorder stops its disc), asks you to wait while the recorder finalises the disc (its screen shows "Accessing"), tells you when it's safe to unplug, and says "All done" once it's unplugged.
 - **Open drive** (Hi-MD): show the disc's drive in the file browser.

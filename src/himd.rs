@@ -37,6 +37,17 @@ pub struct HimdTrack {
     pub date: Option<String>,
     /// Encrypted with Sony's copy protection (everything except MP3).
     pub protected: bool,
+    /// Its place in the disc's play order (what the Hi-MD writer is told).
+    pub pos: usize,
+}
+
+/// A group of tracks: first and last track (indexes into the track list
+/// shown, inclusive) and its name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HimdGroup {
+    pub title: String,
+    pub first: usize,
+    pub last: usize,
 }
 
 impl HimdTrack {
@@ -76,6 +87,8 @@ pub struct HimdDisc {
     /// The disc's own title (empty if it has none).
     pub title: String,
     pub tracks: Vec<HimdTrack>,
+    /// The disc's groups, in track order.
+    pub groups: Vec<HimdGroup>,
     /// Free space on the disc, when the system can tell.
     pub free_bytes: Option<u64>,
     /// The disc's whole capacity, when the system can tell.
@@ -134,6 +147,10 @@ impl HimdDisc {
     }
     pub fn total_secs(&self) -> f64 {
         self.tracks.iter().map(|t| t.secs).sum()
+    }
+    /// The group a track (index into the list shown) is in.
+    pub fn group_of(&self, i: usize) -> Option<&HimdGroup> {
+        self.groups.iter().find(|g| (g.first..=g.last).contains(&i))
     }
 }
 
@@ -218,12 +235,14 @@ pub fn open(root: &Path) -> Result<HimdDisc, String> {
     let file = index_file(&dir)?;
     let data = std::fs::read(&file).map_err(|e| format!("Couldn't read the Hi-MD track list: {e}"))?;
     let tracks = parse_index(&data)?;
+    let groups = parse_groups(&data, &tracks);
     let title = string(&data, be16(&data, 0x2104));
     let space = crate::himd_write::disk_space(root);
     Ok(HimdDisc {
         root: root.to_path_buf(),
         title,
         tracks,
+        groups,
         free_bytes: space.map(|s| s.0),
         total_bytes: space.map(|s| s.1),
         device: device_name(),
@@ -265,9 +284,36 @@ pub fn parse_index(tif: &[u8]) -> Result<Vec<HimdTrack>, String> {
             secs: be16(t, 40) as f64,
             date: dos_date(be16(t, 0)),
             protected: codec != Codec::Mp3 && ekb != 0,
+            pos: i,
         });
     }
     Ok(out)
+}
+
+/// The groups, from the track index: entries of 8 bytes from 0x2100 (the
+/// first is the disc's own title), holding the first and last track
+/// (1-based, in play order) and the name. The list ends at an empty entry.
+pub fn parse_groups(tif: &[u8], tracks: &[HimdTrack]) -> Vec<HimdGroup> {
+    let shown = |pos: usize| tracks.iter().position(|t| t.pos == pos);
+    let mut out: Vec<HimdGroup> = Vec::new();
+    for g in 1..256 {
+        let at = 0x2100 + 8 * g;
+        let (s, e, name) = (be16(tif, at) as usize, be16(tif, at + 2) as usize, be16(tif, at + 4));
+        if s == 0 && e == 0 && name == 0 {
+            break;
+        }
+        if s == 0 || e < s {
+            continue;
+        }
+        // The tracks shown that fall in it (all of them, normally).
+        let inside: Vec<usize> = (s - 1..e).filter_map(shown).collect();
+        let (Some(&first), Some(&last)) = (inside.first(), inside.last()) else { continue };
+        if out.last().is_some_and(|p| p.last >= first) {
+            continue; // overlaps the one before: not a group the recorder would make
+        }
+        out.push(HimdGroup { title: string(tif, name), first, last });
+    }
+    out
 }
 
 fn kbps(codec: Codec, ci: &[u8; 5]) -> u32 {
@@ -438,6 +484,7 @@ pub fn sample_disc() -> HimdDisc {
         secs,
         date: Some("2026-11-28".into()),
         protected: codec != Codec::Mp3,
+        pos: 0,
     };
     HimdDisc {
         root: PathBuf::from(if cfg!(target_os = "windows") { "E:\\" } else { "/Volumes/HI-MD" }),
@@ -448,7 +495,12 @@ pub fn sample_disc() -> HimdDisc {
             t("Paper Moons", "The Lantern Club", "Night Market", Codec::Atrac3Plus, 64, 225.0),
             t("Signal Fires", "The Lantern Club", "Night Market", Codec::Mp3, 192, 263.0),
             t("Live at the Pier", "", "", Codec::Pcm, 1411, 412.0),
-        ],
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| HimdTrack { pos: i, ..t })
+        .collect(),
+        groups: vec![HimdGroup { title: "Tidelines".into(), first: 0, last: 1 }, HimdGroup { title: "Night Market".into(), first: 2, last: 3 }],
         free_bytes: Some(212_000_000),
         total_bytes: Some(291_000_000),
         device: Some("Sony MZ-NH700".into()),
@@ -521,6 +573,26 @@ mod tests {
         assert_eq!(list[1].format(), "MP3 192k");
         assert!(!list[1].protected);
         assert_eq!(list[1].secs, 100.0);
+    }
+
+    #[test]
+    fn reads_the_groups() {
+        let mut b = vec![0u8; INDEX_SIZE];
+        b[0..4].copy_from_slice(b"TIF ");
+        put16(&mut b, 0x100, 4);
+        for (i, slot) in [1u16, 2, 3, 4].iter().enumerate() {
+            put16(&mut b, 0x102 + 2 * i, *slot);
+            put16(&mut b, 0x8000 + 0x50 * *slot as usize + 36, *slot);
+        }
+        put_string(&mut b, 40, 12, 5, b"Side A");
+        put16(&mut b, 0x2108, 1); // group 1: tracks 1-2
+        put16(&mut b, 0x210a, 2);
+        put16(&mut b, 0x210c, 40);
+        put16(&mut b, 0x2110, 4); // group 2: track 4, no name
+        put16(&mut b, 0x2112, 4);
+        let tracks = parse_index(&b).unwrap();
+        let groups = parse_groups(&b, &tracks);
+        assert_eq!(groups, vec![HimdGroup { title: "Side A".into(), first: 0, last: 1 }, HimdGroup { title: String::new(), first: 3, last: 3 }]);
     }
 
     #[test]

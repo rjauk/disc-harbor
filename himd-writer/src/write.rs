@@ -28,6 +28,10 @@ const AUDIO_SIZE: usize = 0x3fc0;
 const INDEX_SIZE: usize = 0x50000;
 const MACS_SIZE: usize = 32000;
 
+/// `progress(FINISHING, 0.0)`: every track has been written and the disc is
+/// being finished (track list saved, the recorder saving to the disc, signing).
+pub const FINISHING: usize = usize::MAX;
+
 /// What a cancelled track reports (Disc Harbor checks for these words).
 pub const CANCELLED: &str = "Cancelled";
 
@@ -382,6 +386,194 @@ impl Index {
         set16(&mut self.tif, 0x100, count + 1);
         Ok(slot)
     }
+
+    /// The disc's groups (not the disc title), with 0-based track positions.
+    /// The disc stores them 1-based, first and last track inclusive.
+    pub fn groups(&self) -> Vec<Group> {
+        let count = self.track_count() as usize;
+        (1..=self.group_count())
+            .filter_map(|g| {
+                let at = 0x2100 + 8 * g;
+                let (s, e) = (be16(&self.tif, at) as usize, be16(&self.tif, at + 2) as usize);
+                (s >= 1 && e >= s && e <= count).then(|| Group { first: s - 1, last: e - 1, title: string(&self.tif, be16(&self.tif, at + 4)) })
+            })
+            .collect()
+    }
+
+    /// Replace all the groups (the disc title is kept). Groups mustn't
+    /// overlap; they're stored in track order.
+    pub fn set_groups(&mut self, groups: &[Group]) -> Result<(), String> {
+        let count = self.track_count() as usize;
+        let mut list: Vec<Group> = groups.to_vec();
+        list.sort_by_key(|g| g.first);
+        for g in &list {
+            if g.first > g.last || g.last >= count {
+                return Err("A group names tracks that aren't on the disc".into());
+            }
+        }
+        if list.windows(2).any(|w| w[1].first <= w[0].last) {
+            return Err("Groups can't overlap".into());
+        }
+        if list.len() > 254 {
+            return Err("A Hi-MD disc holds at most 254 groups".into());
+        }
+        let old = self.group_count();
+        let freed: usize = (1..=old).map(|g| self.string_len(be16(&self.tif, 0x2100 + 8 * g + 4))).sum();
+        let need: usize = list.iter().filter(|g| !g.title.trim().is_empty()).map(|g| (Self::encode_text(g.title.trim()).len() + 13) / 14 + 1).sum();
+        if self.free_string_chunks() + freed < need {
+            return Err("The disc has no room left for more names".into());
+        }
+        for g in 1..=old {
+            let at = 0x2100 + 8 * g;
+            let s = be16(&self.tif, at + 4);
+            self.remove_string(s);
+            self.tif[at..at + 8].fill(0);
+        }
+        for (n, g) in list.iter().enumerate() {
+            let at = 0x2100 + 8 * (n + 1);
+            let title = self.add_string(&g.title, 12)?;
+            set16(&mut self.tif, at, (g.first + 1) as u16);
+            set16(&mut self.tif, at + 2, (g.last + 1) as u16);
+            set16(&mut self.tif, at + 4, title);
+            self.tif[at + 6] = 0x10;
+        }
+        Ok(())
+    }
+
+    /// Take tracks off the track list (positions in play order). Their names,
+    /// fragments and slots go back to the free lists, and the groups close
+    /// up around them. The audio itself stays in the audio file.
+    pub fn delete_tracks(&mut self, positions: &[usize]) -> Result<(), String> {
+        let count = self.track_count() as usize;
+        let mut gone: Vec<usize> = positions.to_vec();
+        gone.sort_unstable();
+        gone.dedup();
+        if gone.iter().any(|p| *p >= count) {
+            return Err("There's no such track on the disc".into());
+        }
+        let groups: Vec<Group> = self
+            .groups()
+            .into_iter()
+            .filter_map(|g| {
+                let kept: Vec<usize> = (g.first..=g.last).filter(|t| !gone.contains(t)).map(|t| t - gone.iter().filter(|d| **d < t).count()).collect();
+                Some(Group { first: *kept.first()?, last: *kept.last()?, title: g.title })
+            })
+            .collect();
+        let mut ix = Index { tif: self.tif.clone() };
+        for &p in gone.iter().rev() {
+            let slot = ix.slot_of(p);
+            if (1..=2047).contains(&slot) {
+                let at = 0x8000 + 0x50 * slot as usize;
+                let mut frag = be16(&ix.tif, at + 36) & 0xfff;
+                let mut guard = 0;
+                while frag != 0 && guard < 4096 {
+                    let next = be16(&ix.tif, 0x30000 + 0x10 * frag as usize + 14) & 0xfff;
+                    ix.remove_fragment(frag);
+                    frag = next;
+                    guard += 1;
+                }
+                for off in [12, 10, 8] {
+                    let s = be16(&ix.tif, at + off);
+                    ix.remove_string(s);
+                }
+                ix.remove_slot(slot);
+            }
+            let n = ix.track_count() as usize;
+            for i in p..n - 1 {
+                let next = ix.slot_of(i + 1);
+                set16(&mut ix.tif, 0x102 + 2 * i, next);
+            }
+            set16(&mut ix.tif, 0x102 + 2 * (n - 1), 0);
+            set16(&mut ix.tif, 0x100, (n - 1) as u16);
+        }
+        ix.set_groups(&groups)?;
+        self.tif = ix.tif;
+        Ok(())
+    }
+
+    /// Move a track to another place in the play order. Each group keeps
+    /// the tracks it had, as far as they still sit together.
+    pub fn move_track(&mut self, from: usize, to: usize) -> Result<(), String> {
+        let count = self.track_count() as usize;
+        if from >= count || to >= count {
+            return Err("There's no such track on the disc".into());
+        }
+        if from == to {
+            return Ok(());
+        }
+        let mut order: Vec<usize> = (0..count).collect();
+        let t = order.remove(from);
+        order.insert(to, t);
+        let slots: Vec<u16> = order.iter().map(|&o| self.slot_of(o)).collect();
+        let new_pos = |old: usize| order.iter().position(|o| *o == old).unwrap_or(old);
+        let groups: Vec<Group> = self
+            .groups()
+            .into_iter()
+            .filter_map(|g| {
+                let mut at: Vec<usize> = (g.first..=g.last).map(new_pos).collect();
+                at.sort_unstable();
+                let (first, last) = longest_run(&at)?;
+                Some(Group { first, last, title: g.title })
+            })
+            .collect();
+        let mut ix = Index { tif: self.tif.clone() };
+        for (i, s) in slots.iter().enumerate() {
+            set16(&mut ix.tif, 0x102 + 2 * i, *s);
+        }
+        ix.set_groups(&groups)?;
+        self.tif = ix.tif;
+        Ok(())
+    }
+
+    /// The last audio block any track uses (None: no audio at all), or an
+    /// error if the list of fragments doesn't make sense.
+    pub fn last_block_used(&self) -> Result<Option<u16>, String> {
+        let mut last: Option<u16> = None;
+        for p in 0..self.track_count() as usize {
+            let slot = self.slot_of(p);
+            if !(1..=2047).contains(&slot) {
+                continue;
+            }
+            let mut frag = be16(&self.tif, 0x8000 + 0x50 * slot as usize + 36) & 0xfff;
+            let mut guard = 0;
+            while frag != 0 {
+                guard += 1;
+                if guard > 4096 {
+                    return Err("The disc's list of audio pieces loops".into());
+                }
+                let at = 0x30000 + 0x10 * frag as usize;
+                let end = be16(&self.tif, at + 10);
+                last = Some(last.map_or(end, |l| l.max(end)));
+                frag = be16(&self.tif, at + 14) & 0xfff;
+            }
+        }
+        Ok(last)
+    }
+}
+
+/// A group of tracks on the disc: first and last track (0-based play-order
+/// positions, inclusive) and its name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub first: usize,
+    pub last: usize,
+    pub title: String,
+}
+
+/// The longest run of consecutive numbers in a sorted list, as (first, last).
+fn longest_run(sorted: &[usize]) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize)> = None;
+    let mut start = 0;
+    for i in 0..sorted.len() {
+        if i > 0 && sorted[i] != sorted[i - 1] + 1 {
+            start = i;
+        }
+        let run = (sorted[start], sorted[i]);
+        if best.is_none_or(|b| run.1 - run.0 > b.1 - b.0) {
+            best = Some(run);
+        }
+    }
+    best
 }
 
 /// Find a file in the HMDHIFI folder by name, ignoring upper/lower case.
@@ -532,9 +724,16 @@ impl Session {
     }
 
     fn finish(&self, drive: &Drive, disc: &mut Disc) -> Result<(), FinishError> {
+        let t = std::time::Instant::now();
         self.finish_files(disc).map_err(FinishError::BeforeSigning)?;
+        log(&format!("  saved the MAC list and the next generation's file names ({:.1} s)", t.elapsed().as_secs_f32()));
+        let t = std::time::Instant::now();
         drive.flush();
-        self.sign(drive, disc).map_err(|e| FinishError::Signing(e.to_string()))
+        log(&format!("  the recorder has saved everything to the disc ({:.1} s)", t.elapsed().as_secs_f32()));
+        let t = std::time::Instant::now();
+        let r = self.sign(drive, disc).map_err(|e| FinishError::Signing(e.to_string()));
+        log(&format!("  signing took {:.1} s", t.elapsed().as_secs_f32()));
+        r
     }
 
     /// Send the new signature. The recorder is often still saving the music
@@ -806,7 +1005,11 @@ pub fn finish_disc(root: &Path) -> Result<(), BatchError> {
 /// Save the track list and sign; if that can't be finished, put the disc
 /// back the way it was (when the recorder still trusts the old files).
 fn finish_or_undo(drive: &Drive, disc: &mut Disc, session: &Session, snap: &Snapshot) -> Result<(), String> {
-    let r = disc.save_index().map_err(FinishError::BeforeSigning).and_then(|_| session.finish(drive, disc));
+    let t = std::time::Instant::now();
+    let r = disc.save_index().map_err(FinishError::BeforeSigning).and_then(|_| {
+        log(&format!("  saved the track list ({:.1} s)", t.elapsed().as_secs_f32()));
+        session.finish(drive, disc)
+    });
     let (e, undo) = match r {
         Ok(()) => {
             log(&format!("  signed: generation {} written to the recorder; files are now {:02X}", session.generation, disc.datanum));
@@ -1253,6 +1456,7 @@ pub fn write_batch(root: &Path, tracks: &[Prepared], progress: &mut dyn FnMut(us
         results.push(r);
     }
     // Save the track list and sign the disc, even if some tracks failed.
+    progress(FINISHING, 0.0);
     if let Err(e) = finish_or_undo(&drive, &mut disc, &session, &snap) {
         let msg = format!("Finishing the disc failed: {e}");
         return Ok(results.into_iter().map(|r| r.and(Err(msg.clone()))).collect());
@@ -1293,6 +1497,7 @@ fn write_mp3_batch(root: &Path, tracks: &[Prepared], progress: &mut dyn FnMut(us
         }
         results.push(r);
     }
+    progress(FINISHING, 0.0);
     if let Err(e) = disc.save_index() {
         log(&format!("  saving the track list failed: {e}"));
         let msg = match snap.restore(&mut disc) {
@@ -1317,6 +1522,366 @@ pub fn rename_track(root: &Path, pos: usize, title: &str) -> Result<(), String> 
     let mut disc = Disc::open(root)?;
     disc.index.rename_track(pos, title)?;
     disc.save_index()
+}
+
+/// Rename several tracks (and the disc, when given) in one go.
+pub fn rename_many(root: &Path, disc_title: Option<&str>, names: &[(usize, String)]) -> Result<(), String> {
+    let mut disc = Disc::open(root)?;
+    if let Some(t) = disc_title {
+        disc.index.set_disc_title(t)?;
+    }
+    for (pos, title) in names {
+        disc.index.rename_track(*pos, title)?;
+    }
+    disc.save_index()
+}
+
+/// Replace the disc's groups (only the track list changes; no signing).
+pub fn set_groups(root: &Path, groups: &[Group]) -> Result<(), String> {
+    let mut disc = Disc::open(root)?;
+    disc.index.set_groups(groups)?;
+    disc.save_index()?;
+    log(&format!("groups on {}: now {}", root.display(), groups.len()));
+    Ok(())
+}
+
+/// Move a track in the play order (only the track list changes).
+pub fn move_track(root: &Path, from: usize, to: usize) -> Result<(), String> {
+    let mut disc = Disc::open(root)?;
+    disc.index.move_track(from, to)?;
+    disc.save_index()
+}
+
+/// Delete tracks. Only the track list changes: the recorder's signature
+/// covers the MAC list, which is left as it is, so no handshake (or admin
+/// rights on Windows) is needed. The audio of tracks at the end of the audio
+/// file is cut off it, which gives their space back; the audio of tracks
+/// further in stays where it is (unused) until the disc is erased.
+pub fn delete_tracks(root: &Path, positions: &[usize]) -> Result<(), String> {
+    let mut disc = Disc::open(root)?;
+    let before = disc.index.track_count();
+    let snap = Snapshot::take(&disc, "delete")?;
+    disc.index.delete_tracks(positions)?;
+    if let Err(e) = disc.save_index() {
+        log(&format!("delete on {}: saving the track list failed: {e}", root.display()));
+        let _ = snap.restore(&mut disc);
+        return Err(e);
+    }
+    log(&format!("delete on {}: {} track(s) taken off, {} left (was {before})", root.display(), positions.len(), disc.index.track_count()));
+    // Give back the space at the end of the audio file no track uses now.
+    let keep = match disc.index.last_block_used() {
+        Ok(Some(b)) => (b as u64 + 1) * BLOCK_SIZE as u64,
+        Ok(None) => 0,
+        Err(e) => {
+            log(&format!("  left the audio file as it is: {e}"));
+            return Ok(());
+        }
+    };
+    let path = disc.path("ATDATA");
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) {
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len > keep {
+            match f.set_len(keep).and_then(|_| f.sync_all()) {
+                Ok(()) => log(&format!("  freed {:.1} MB at the end of the audio file", (len - keep) as f64 / 1_048_576.0)),
+                Err(e) => log(&format!("  couldn't shorten the audio file: {e}")),
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Copying tracks back to the computer: each track's blocks are read from the
+// audio file, decrypted (or, for MP3, unscrambled) and saved in a file other
+// programs can open: PCM as a WAV, ATRAC3 (LP2/LP4) as an ATRAC3 WAV,
+// ATRAC3plus as an OMA file and MP3 as the MP3 it was.
+
+/// One track to copy back: its place in the play order and the file to make.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Export {
+    pub pos: usize,
+    pub file: PathBuf,
+}
+
+/// The kinds of audio on a Hi-MD disc, as far as copying back goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Pcm,
+    Atrac3 { frame: usize, joint: bool },
+    Atrac3plus { frame: usize },
+    Mp3,
+}
+
+impl Kind {
+    fn of(entry: &[u8]) -> Result<Kind, String> {
+        let ci = [entry[33], entry[34], entry[35]];
+        Ok(match entry[32] {
+            0x80 => Kind::Pcm,
+            0x00 => Kind::Atrac3 { frame: ci[2] as usize * 8, joint: ci[0] & 2 != 0 },
+            0x01 if ci[0] & 3 == 3 => Kind::Mp3,
+            0x01 => Kind::Atrac3plus { frame: ((((ci[1] as usize) << 8) | ci[2] as usize) & 0x3ff) * 8 + 8 },
+            id => return Err(format!("This track's format ({id}) can't be copied back")),
+        })
+    }
+
+    /// The four letters at the start of each of its blocks.
+    fn block_kind(self) -> &'static [u8; 4] {
+        match self {
+            Kind::Pcm => b"LPCM",
+            Kind::Atrac3 { .. } => b"A3D ",
+            Kind::Atrac3plus { .. } => b"ATX ",
+            Kind::Mp3 => b"SMPA",
+        }
+    }
+
+    fn frame(self) -> usize {
+        match self {
+            Kind::Pcm => 64,
+            Kind::Atrac3 { frame, .. } | Kind::Atrac3plus { frame } => frame,
+            Kind::Mp3 => 1,
+        }
+    }
+
+    /// Frames in a full block, as the writer packs them.
+    fn frames_per_block(self) -> usize {
+        match self {
+            Kind::Pcm => AUDIO_SIZE / 64,
+            _ => (AUDIO_SIZE - 1) / self.frame().max(1),
+        }
+    }
+}
+
+/// A WAV header for 16-bit stereo 44.1 kHz audio.
+fn pcm_wav_header(data_len: u32) -> Vec<u8> {
+    let mut h = Vec::with_capacity(44);
+    h.extend_from_slice(b"RIFF");
+    h.extend_from_slice(&(data_len + 36).to_le_bytes());
+    h.extend_from_slice(b"WAVEfmt ");
+    h.extend_from_slice(&16u32.to_le_bytes());
+    h.extend_from_slice(&1u16.to_le_bytes());
+    h.extend_from_slice(&2u16.to_le_bytes());
+    h.extend_from_slice(&44100u32.to_le_bytes());
+    h.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+    h.extend_from_slice(&4u16.to_le_bytes());
+    h.extend_from_slice(&16u16.to_le_bytes());
+    h.extend_from_slice(b"data");
+    h.extend_from_slice(&data_len.to_le_bytes());
+    h
+}
+
+/// A WAV header for ATRAC3 frames (format 0x270), as other programs expect it.
+fn atrac3_wav_header(frame: usize, joint: bool, data_len: u32) -> Vec<u8> {
+    let mode = joint as u16;
+    let mut h = Vec::with_capacity(60);
+    h.extend_from_slice(b"RIFF");
+    h.extend_from_slice(&(data_len + 52).to_le_bytes());
+    h.extend_from_slice(b"WAVEfmt ");
+    h.extend_from_slice(&32u32.to_le_bytes());
+    h.extend_from_slice(&0x0270u16.to_le_bytes());
+    h.extend_from_slice(&2u16.to_le_bytes());
+    h.extend_from_slice(&44100u32.to_le_bytes());
+    h.extend_from_slice(&((frame as u32 * 44100) / 1024).to_le_bytes());
+    h.extend_from_slice(&(frame as u16).to_le_bytes());
+    h.extend_from_slice(&0u16.to_le_bytes());
+    h.extend_from_slice(&14u16.to_le_bytes());
+    h.extend_from_slice(&1u16.to_le_bytes());
+    h.extend_from_slice(&0x1000u32.to_le_bytes());
+    h.extend_from_slice(&mode.to_le_bytes());
+    h.extend_from_slice(&mode.to_le_bytes());
+    h.extend_from_slice(&1u16.to_le_bytes());
+    h.extend_from_slice(&0u16.to_le_bytes());
+    h.extend_from_slice(b"data");
+    h.extend_from_slice(&data_len.to_le_bytes());
+    h
+}
+
+/// The start of an OMA file: an "ea3" tag with the names, then the 96-byte
+/// header whose codec bytes are the same as the track list's.
+fn oma_header(codec_id: u8, ci: [u8; 3], title: &str, artist: &str, album: &str) -> Vec<u8> {
+    let mut frames = Vec::new();
+    for (id, text) in [(b"TIT2", title), (b"TPE1", artist), (b"TALB", album)] {
+        if text.is_empty() {
+            continue;
+        }
+        let mut body = vec![1u8, 0xFE, 0xFF];
+        for u in text.encode_utf16() {
+            body.extend_from_slice(&u.to_be_bytes());
+        }
+        frames.extend_from_slice(id);
+        frames.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        frames.extend_from_slice(&[0, 0]);
+        frames.extend_from_slice(&body);
+    }
+    // The tag is padded to 3 KB, as Sony's own files have it.
+    let size = frames.len().max(3072 - 10);
+    frames.resize(size, 0);
+    let mut h = b"ea3\x03\x00\x00".to_vec();
+    h.extend_from_slice(&[(size >> 21) as u8 & 0x7f, (size >> 14) as u8 & 0x7f, (size >> 7) as u8 & 0x7f, size as u8 & 0x7f]);
+    h.extend_from_slice(&frames);
+    let mut ea3 = [0u8; 96];
+    ea3[0..3].copy_from_slice(b"EA3");
+    ea3[3] = 1;
+    ea3[5] = 96;
+    ea3[6] = 0xff; // not encrypted
+    ea3[7] = 0xff;
+    ea3[32] = codec_id;
+    ea3[33..36].copy_from_slice(&ci);
+    h.extend_from_slice(&ea3);
+    h
+}
+
+/// Copy tracks back to the computer. One result per track.
+pub fn export_tracks(root: &Path, items: &[Export], progress: &mut dyn FnMut(usize, f32), cancelled: &dyn Fn(usize) -> bool) -> Result<Vec<Result<(), String>>, String> {
+    let disc = Disc::open(root)?;
+    log(&format!("copying {} track(s) back from {}", items.len(), root.display()));
+    let mut out = Vec::new();
+    for (i, x) in items.iter().enumerate() {
+        if cancelled(i) {
+            out.push(Err(CANCELLED.to_string()));
+            continue;
+        }
+        let part = x.file.with_extension("part");
+        let r = export_track(&disc, x.pos, &part, &mut |f| progress(i, f), &|| cancelled(i)).and_then(|()| {
+            let _ = std::fs::remove_file(&x.file);
+            std::fs::rename(&part, &x.file).map_err(|e| format!("Couldn't name the saved file: {e}"))
+        });
+        if r.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        log(&format!("  track {}: {}", x.pos + 1, match &r {
+            Ok(()) => format!("saved as {}", x.file.display()),
+            Err(e) => e.clone(),
+        }));
+        out.push(r);
+    }
+    Ok(out)
+}
+
+fn export_track(disc: &Disc, pos: usize, file: &Path, progress: &mut dyn FnMut(f32), cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    let ix = &disc.index;
+    if pos >= ix.track_count() as usize {
+        return Err("There's no such track on the disc".into());
+    }
+    let slot = ix.slot_of(pos);
+    if !(1..=2047).contains(&slot) {
+        return Err("This track's entry on the disc is damaged".into());
+    }
+    let entry = ix.tif[0x8000 + 0x50 * slot as usize..0x8000 + 0x50 * (slot as usize + 1)].to_vec();
+    let kind = Kind::of(&entry)?;
+    let track_key = if kind == Kind::Mp3 {
+        [0; 8]
+    } else {
+        if be32(&entry, 4) != 0x0001_0012 {
+            return Err("This track is protected with a key set Disc Harbor can't read".into());
+        }
+        crypto::decrypt_track_key(&entry[16..24])
+    };
+    let mp3_key = if kind == Kind::Mp3 { Some(mp3::track_key(slot, &disc.disc_id()?)) } else { None };
+    // The track's pieces: (key, first block, last block, first frame, last frame).
+    let mut pieces = Vec::new();
+    let mut frag = be16(&entry, 36) & 0xfff;
+    while frag != 0 {
+        if pieces.len() > 4096 {
+            return Err("The disc's list of audio pieces loops".into());
+        }
+        let at = 0x30000 + 0x10 * frag as usize;
+        let f = &ix.tif[at..at + 16];
+        let mut key = [0u8; 8];
+        key.copy_from_slice(&f[..8]);
+        let (first, last) = (be16(f, 8) as u64, be16(f, 10) as u64);
+        if last < first {
+            return Err("The disc's list of audio pieces is damaged".into());
+        }
+        pieces.push((key, first, last, f[12] as usize, f[13] as usize));
+        frag = be16(f, 14) & 0xfff;
+    }
+    if pieces.is_empty() {
+        return Err("This track has no audio".into());
+    }
+    let total: u64 = pieces.iter().map(|p| p.2 - p.1 + 1).sum();
+    let mut audio_file = std::fs::File::open(disc.path("ATDATA")).map_err(|e| format!("Couldn't open the disc's audio file: {e}"))?;
+    let mut out = std::fs::File::create(file).map_err(|e| format!("Couldn't create {}: {e}", file.display()))?;
+    let title = string(&ix.tif, be16(&entry, 8));
+    let header = match kind {
+        Kind::Pcm => pcm_wav_header(0),
+        Kind::Atrac3 { frame, joint } => atrac3_wav_header(frame, joint, 0),
+        Kind::Atrac3plus { .. } => oma_header(1, [entry[33], entry[34], entry[35]], &title, &string(&ix.tif, be16(&entry, 10)), &string(&ix.tif, be16(&entry, 12))),
+        Kind::Mp3 => Vec::new(),
+    };
+    let write_err = |e: std::io::Error| format!("Couldn't save the file: {e}");
+    out.write_all(&header).map_err(write_err)?;
+    let fs = kind.frame();
+    let mut data_len: u64 = 0;
+    let mut done = 0u64;
+    let mut run = Vec::new();
+    for (key, first, last, first_frame, last_frame) in pieces {
+        // Read in runs of up to 64 blocks (1 MB).
+        let mut b = first;
+        while b <= last {
+            if cancelled() {
+                return Err(CANCELLED.into());
+            }
+            let n = (last - b + 1).min(64);
+            run.resize((n as usize) * BLOCK_SIZE, 0);
+            audio_file
+                .seek(SeekFrom::Start(b * BLOCK_SIZE as u64))
+                .and_then(|_| audio_file.read_exact(&mut run))
+                .map_err(|e| disc_error("Reading the disc failed", &e))?;
+            let mut music = Vec::with_capacity(run.len());
+            for (k, blk) in run.chunks_exact(BLOCK_SIZE).enumerate() {
+                let here = b + k as u64;
+                if &blk[0..4] != kind.block_kind() {
+                    return Err(format!("Block {here} of the audio file doesn't belong to this track's format; not copying it"));
+                }
+                if let Some(mk) = &mp3_key {
+                    let size = (be16(blk, 8) as usize).min(AUDIO_SIZE);
+                    let mut a = blk[32..32 + AUDIO_SIZE].to_vec();
+                    mp3::scramble(&mut a, size, mk);
+                    music.extend_from_slice(&a[..size]);
+                    continue;
+                }
+                let in_block = match be16(blk, 4) as usize {
+                    0 => kind.frames_per_block(),
+                    n => n,
+                }
+                .min(AUDIO_SIZE / fs);
+                let from = if here == first { first_frame.min(in_block) } else { 0 };
+                let to = if here == last { (last_frame + 1).min(in_block) } else { in_block };
+                if to <= from {
+                    continue;
+                }
+                let mut bk = [0u8; 8];
+                let mut iv = [0u8; 8];
+                bk.copy_from_slice(&blk[16..24]);
+                iv.copy_from_slice(&blk[24..32]);
+                let plain = crypto::decrypt_block(&track_key, &key, &bk, &iv, &blk[32..32 + to * fs]);
+                music.extend_from_slice(&plain[from * fs..to * fs]);
+            }
+            if kind == Kind::Pcm {
+                // The disc has big-endian samples; WAV files little-endian.
+                for s in music.chunks_exact_mut(2) {
+                    s.swap(0, 1);
+                }
+            }
+            out.write_all(&music).map_err(write_err)?;
+            data_len += music.len() as u64;
+            done += n;
+            progress((done as f32 / total as f32).min(0.99));
+            b += n;
+        }
+    }
+    let len32 = u32::try_from(data_len).map_err(|_| "The track is too long for a WAV file".to_string())?;
+    let fixed = match kind {
+        Kind::Pcm => Some(pcm_wav_header(len32)),
+        Kind::Atrac3 { frame, joint } => Some(atrac3_wav_header(frame, joint, len32)),
+        _ => None,
+    };
+    if let Some(h) = fixed {
+        out.seek(SeekFrom::Start(0)).and_then(|_| out.write_all(&h)).map_err(write_err)?;
+    }
+    out.sync_all().map_err(write_err)?;
+    progress(1.0);
+    Ok(())
 }
 
 /// Erase every track on the disc. Other files stored on the disc are kept.
@@ -1721,5 +2286,184 @@ mod tests {
         assert_eq!(list[1].artist, "Caf\u{e9} \u{65e5}\u{672c}");
         assert_eq!(list[1].ci, [0, 0x20, 48]);
         assert_eq!(ix.next_free_slot(), 3);
+    }
+
+    fn titles(ix: &Index) -> Vec<String> {
+        read_back(&ix.tif).into_iter().map(|t| t.title).collect()
+    }
+
+    fn g(first: usize, last: usize, title: &str) -> Group {
+        Group { first, last, title: title.into() }
+    }
+
+    #[test]
+    fn groups_are_stored_one_based_and_read_back() {
+        let mut ix = blank_index();
+        for t in ["A", "B", "C", "D", "E"] {
+            add_simple_track(&mut ix, t);
+        }
+        ix.set_disc_title("Disc").unwrap();
+        let free = ix.free_string_chunks();
+        ix.set_groups(&[g(3, 4, "Second"), g(0, 1, "First")]).unwrap();
+        assert_eq!(ix.groups(), vec![g(0, 1, "First"), g(3, 4, "Second")]);
+        assert_eq!((be16(&ix.tif, 0x2108), be16(&ix.tif, 0x210a)), (1, 2), "1-based on the disc");
+        assert_eq!(ix.group_count(), 2);
+        assert_eq!(ix.disc_title(), "Disc", "the disc title is kept");
+        assert!(ix.set_groups(&[g(0, 2, "x"), g(2, 3, "y")]).is_err(), "no overlaps");
+        assert!(ix.set_groups(&[g(0, 9, "x")]).is_err(), "only tracks on the disc");
+        ix.set_groups(&[]).unwrap();
+        assert!(ix.groups().is_empty());
+        assert_eq!(ix.free_string_chunks(), free, "group names returned to the free list");
+    }
+
+    #[test]
+    fn deleting_tracks_closes_up_the_list_and_groups() {
+        let mut ix = blank_index();
+        let free_strings = ix.free_string_chunks();
+        for t in ["A", "B", "C", "D", "E"] {
+            add_simple_track(&mut ix, t);
+        }
+        ix.set_groups(&[g(0, 1, "AB"), g(2, 4, "CDE")]).unwrap();
+        ix.delete_tracks(&[1, 3]).unwrap();
+        assert_eq!(titles(&ix), ["A", "C", "E"]);
+        assert_eq!(ix.groups(), vec![g(0, 0, "AB"), g(1, 2, "CDE")]);
+        // A group that loses all its tracks goes.
+        ix.delete_tracks(&[0]).unwrap();
+        assert_eq!(titles(&ix), ["C", "E"]);
+        assert_eq!(ix.groups(), vec![g(0, 1, "CDE")]);
+        assert!(ix.delete_tracks(&[5]).is_err());
+        ix.delete_tracks(&[0, 1]).unwrap();
+        assert!(titles(&ix).is_empty());
+        assert!(ix.groups().is_empty());
+        assert_eq!(ix.free_string_chunks(), free_strings, "every name returned");
+        assert_eq!(ix.last_block_used(), Ok(None));
+        // Slots and fragments are free again for new tracks.
+        add_simple_track(&mut ix, "New");
+        assert_eq!(titles(&ix), ["New"]);
+    }
+
+    #[test]
+    fn moving_a_track_keeps_its_group() {
+        let mut ix = blank_index();
+        for t in ["A", "B", "C", "D"] {
+            add_simple_track(&mut ix, t);
+        }
+        ix.set_groups(&[g(1, 2, "BC")]).unwrap();
+        ix.move_track(2, 3).unwrap();
+        assert_eq!(titles(&ix), ["A", "B", "D", "C"]);
+        assert_eq!(ix.groups(), vec![g(1, 1, "BC")], "the longest run that's still together");
+        ix.move_track(3, 0).unwrap();
+        assert_eq!(titles(&ix), ["C", "A", "B", "D"]);
+        ix.move_track(1, 1).unwrap();
+        assert!(ix.move_track(0, 4).is_err());
+    }
+
+    /// A disc folder with an empty track list and MAC list, for tests.
+    fn test_disc(name: &str) -> (PathBuf, PathBuf) {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("dh-himd-{name}-{stamp}"));
+        let dir = root.join("HMDHIFI");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("TRKIDX00.HMA"), &blank_index().tif).unwrap();
+        std::fs::write(dir.join("ATDATA00.HMA"), []).unwrap();
+        let mut ml = vec![0u8; 0x70 + MACS_SIZE];
+        ml[0x40..0x50].copy_from_slice(&[0x3C; 16]);
+        std::fs::write(dir.join("MCLIST00.HMA"), ml).unwrap();
+        (root, dir)
+    }
+
+    fn test_session() -> Session {
+        Session { disc_id: [0; 16], session_key: [0; 8], icv_header: [0; 8], generation: 1, head_key: [1; 16], body_key: [2; 16], macs: vec![0; MACS_SIZE] }
+    }
+
+    /// Every format written comes back as it went in.
+    #[test]
+    fn tracks_copy_back_as_they_were_written() {
+        let (root, dir) = test_disc("export");
+        let mut disc = Disc::open(&root).unwrap();
+        let mut s = test_session();
+        let pcm: Vec<u8> = (0..64 * 600).map(|i| (i * 13 % 256) as u8).collect();
+        let lp4: Vec<u8> = (0..192 * 200).map(|i| (i * 7 % 251) as u8).collect();
+        let a3p: Vec<u8> = (0..1488 * 30).map(|i| (i * 3 % 241) as u8).collect();
+        let mut add = |name: &str, format, frame_size, data: &[u8]| {
+            let data_file = root.join(name);
+            std::fs::write(&data_file, data).unwrap();
+            let t = Prepared { title: name.into(), artist: "Artist".into(), album: "Album".into(), format, frame_size, data_file };
+            write_track(&mut disc, &mut s, &root, &t, &mut |_| {}, &|| false).unwrap();
+        };
+        add("pcm", Format::Pcm, 64, &pcm);
+        add("lp4", Format::Atrac3, 192, &lp4);
+        add("a3p", Format::Atrac3plus, 1488, &a3p);
+        let mp3 = mp3::tests::sample_mp3(60);
+        add("mp3", Format::Mp3, 0, &mp3);
+        disc.save_index().unwrap();
+
+        let out = root.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let items: Vec<Export> = ["1.wav", "2.wav", "3.oma", "4.mp3"].iter().enumerate().map(|(pos, f)| Export { pos, file: out.join(f) }).collect();
+        let r = export_tracks(&root, &items, &mut |_, _| {}, &|_| false).unwrap();
+        assert!(r.iter().all(|x| x.is_ok()), "{r:?}");
+
+        let wav = std::fs::read(out.join("1.wav")).unwrap();
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(wav.len(), 44 + pcm.len());
+        let swapped: Vec<u8> = pcm.chunks_exact(2).flat_map(|s| [s[1], s[0]]).collect();
+        assert_eq!(&wav[44..], &swapped[..], "little-endian samples");
+
+        let a3 = std::fs::read(out.join("2.wav")).unwrap();
+        assert_eq!(u16::from_le_bytes([a3[20], a3[21]]), 0x270);
+        assert_eq!(u16::from_le_bytes([a3[32], a3[33]]), 192, "LP4 frames");
+        assert_eq!(u16::from_le_bytes([a3[44], a3[45]]), 1, "LP4 is joint stereo");
+        assert_eq!(&a3[60..], &lp4[..]);
+
+        let oma = std::fs::read(out.join("3.oma")).unwrap();
+        assert_eq!(&oma[0..3], b"ea3");
+        assert_eq!(&oma[3072..3075], b"EA3");
+        assert_eq!(oma[3072 + 32], 1, "ATRAC3plus");
+        assert_eq!(((((oma[3072 + 34] as usize) << 8) | oma[3072 + 35] as usize) & 0x3ff) * 8 + 8, 1488);
+        assert_eq!(&oma[3072 + 96..], &a3p[..]);
+
+        let back = std::fs::read(out.join("4.mp3")).unwrap();
+        let music: Vec<u8> = mp3::frames(&mp3).unwrap().iter().flat_map(|fr| mp3[fr.start..fr.start + fr.len].to_vec()).collect();
+        assert_eq!(back, music);
+        assert!(!out.join("1.part").exists());
+
+        // Cancelled and missing tracks say so, and leave no file behind.
+        let r = export_tracks(&root, &[Export { pos: 9, file: out.join("x.wav") }, Export { pos: 0, file: out.join("y.wav") }], &mut |_, _| {}, &|i| i == 1).unwrap();
+        assert!(r[0].is_err());
+        assert_eq!(r[1].as_ref().unwrap_err(), CANCELLED);
+        assert!(!out.join("x.wav").exists() && !out.join("y.wav").exists());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = dir;
+    }
+
+    #[test]
+    fn deleting_the_last_tracks_gives_their_space_back() {
+        let (root, dir) = test_disc("delete");
+        let mut disc = Disc::open(&root).unwrap();
+        let mut s = test_session();
+        for name in ["one", "two", "three"] {
+            let data_file = root.join(name);
+            std::fs::write(&data_file, vec![7u8; 64 * 600]).unwrap();
+            let t = Prepared { title: name.into(), artist: String::new(), album: String::new(), format: Format::Pcm, frame_size: 64, data_file };
+            write_track(&mut disc, &mut s, &root, &t, &mut |_| {}, &|| false).unwrap();
+        }
+        disc.save_index().unwrap();
+        let ml = std::fs::read(dir.join("MCLIST00.HMA")).unwrap();
+        let size = || std::fs::metadata(dir.join("ATDATA00.HMA")).unwrap().len();
+        let per_track = size() / 3;
+        // A track in the middle: its audio stays (nothing after it moves).
+        delete_tracks(&root, &[1]).unwrap();
+        assert_eq!(read_disc(&root).iter().map(|t| t.title.clone()).collect::<Vec<_>>(), ["one", "three"]);
+        assert_eq!(size(), 3 * per_track);
+        // The last one: the end of the audio file goes, up to the last track still there.
+        delete_tracks(&root, &[1]).unwrap();
+        assert_eq!(size(), per_track);
+        assert_eq!(std::fs::read(dir.join("MCLIST00.HMA")).unwrap(), ml, "MAC list untouched: no signing needed");
+        let r = export_tracks(&root, &[Export { pos: 0, file: root.join("one.wav") }], &mut |_, _| {}, &|_| false).unwrap();
+        assert!(r[0].is_ok(), "the track left still reads back");
+        delete_tracks(&root, &[0]).unwrap();
+        assert_eq!(size(), 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

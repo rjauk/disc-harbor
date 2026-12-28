@@ -33,6 +33,7 @@ mod jcardui;
 mod labelui;
 mod settingsui;
 mod helpui;
+mod farewellui;
 
 // Palette (original design).
 /// Where people can support the project.
@@ -144,6 +145,8 @@ fn encoder_help() -> &'static str {
     }
 }
 const HIMD_WRITTEN: &str = "Written";
+/// The "Find recorders" panel while a Hi-MD Walkman is plugged in with its disc stopped.
+const HIMD_RESTING: &str = "Your Hi-MD Walkman is still plugged in, with its disc stopped. Unplug it when you're ready; plug it in again to use it here.";
 
 /// The "Add network folder" fields.
 #[derive(Default)]
@@ -290,6 +293,14 @@ pub struct App {
     next_dev: u64,
     /// The recorders on USB, as last reported: (identity, name).
     recorders: Vec<(String, String)>,
+    /// Recorders seen on USB (usable yet or not), with when each appeared.
+    on_usb: Vec<(String, std::time::Instant)>,
+    /// When a recorder's tab was last opened.
+    last_tab_added: Option<std::time::Instant>,
+    /// A Hi-MD Walkman with the WinUSB driver, so it can't be a drive: (model, instance id).
+    wrong_driver: Option<(String, String)>,
+    /// Its driver is being put back.
+    restoring_driver: bool,
     /// The Hi-MD drives plugged in, as last reported.
     himd_drives: Vec<PathBuf>,
     settings: Settings,
@@ -350,6 +361,11 @@ pub struct App {
     settings_tab: settingsui::SettingsTab,
     /// The Help window's tab on show.
     help_tab: helpui::HelpTab,
+    /// The end-of-session cards after Disconnect, one per recorder.
+    farewells: Vec<farewellui::Farewell>,
+    /// A Hi-MD disc has been seen since the app started (so a Sony USB device
+    /// without a driver is most likely that Walkman with its disc stopped).
+    himd_seen: bool,
     install: installui::InstallUi,
     update: updateui::UpdateUi,
     namer: albumname::AlbumNamer,
@@ -425,6 +441,10 @@ impl App {
             others: Vec::new(),
             next_dev: 1,
             recorders: Vec::new(),
+            on_usb: Vec::new(),
+            last_tab_added: None,
+            wrong_driver: None,
+            restoring_driver: false,
             himd_drives: Vec::new(),
             settings,
             library: Vec::new(),
@@ -475,6 +495,8 @@ impl App {
             show_settings: false,
             settings_tab: Default::default(),
             help_tab: Default::default(),
+            farewells: Vec::new(),
+            himd_seen: false,
             focus_dialog: false,
             dragging: false,
             show_usb: false,
@@ -531,6 +553,18 @@ impl App {
             if let Ok(v) = std::env::var("DISC_HARBOR_PREVIEW_HELP") {
                 app.show_help = true;
                 app.help_tab = helpui::HelpTab::from_preview(&v);
+            }
+            // The end-of-session card: saving, unplug, done or failed.
+            // Several at once: a comma-separated list (e.g. "finalise,saving").
+            if let Ok(v) = std::env::var("DISC_HARBOR_PREVIEW_FAREWELL") {
+                for (i, s) in v.split(',').enumerate() {
+                    let mut f = farewellui::preview(s.trim());
+                    if i > 0 {
+                        f.target = farewellui::Target::NetMd(format!("preview-{i}"));
+                        f.name = "Sony MZ-NH600".into();
+                    }
+                    app.farewells.push(f);
+                }
             }
         }
         if std::env::var_os("DISC_HARBOR_PREVIEW_DELETE").is_some() && app.shot.is_some() {
@@ -596,6 +630,11 @@ impl App {
             let id = app.add_himd(disc);
             app.select_dev(id);
             app.lib_sel.extend([3, 4]);
+            // Tracks picked on the disc, to show its track tools at work.
+            if std::env::var_os("DISC_HARBOR_PREVIEW_HIMDSEL").is_some() {
+                app.dev.disc_sel = [2, 3].into();
+                app.dev.disc_anchor = Some(2);
+            }
             app.show_sp_help = std::env::var_os("DISC_HARBOR_PREVIEW_SPHELP").is_some();
             app.jcard.preview_pending = std::env::var("DISC_HARBOR_PREVIEW_JCARD").ok();
             if std::env::var("DISC_HARBOR_PREVIEW_HIMD").is_ok_and(|v| v == "mp3") {
@@ -796,6 +835,15 @@ impl App {
             DevKind::Demo => Some(device::spawn(self.ctx.clone(), self.cancels.clone(), device::Role::Demo)),
             _ => None,
         };
+        if matches!(kind, DevKind::NetMd(_) | DevKind::HiMd(_)) {
+            // How long it took from the recorder appearing on USB (for the log).
+            let since = self.on_usb.iter().map(|(_, t)| *t).max().filter(|t| self.last_tab_added.is_none_or(|a| *t > a));
+            match since {
+                Some(t) => crate::activity::info("Recorders", format!("Opened a tab for {label}, {:.0} s after it appeared on USB", t.elapsed().as_secs_f32())),
+                None => crate::activity::info("Recorders", format!("Opened a tab for {label}")),
+            }
+            self.last_tab_added = Some(std::time::Instant::now());
+        }
         self.others.push(Dev::new(id, kind, label, chan));
         id
     }
@@ -875,8 +923,21 @@ impl App {
             .collect();
         for id in gone {
             let label = self.dev_label(id);
+            let kind = self.all_devs().find(|d| d.id == id).map(|d| d.kind.clone());
             self.remove_dev(id);
-            self.info(format!("{label} was unplugged"));
+            let has_card = |t: farewellui::Target| self.farewells.iter().any(|f| f.target == t);
+            match kind {
+                // Its drive closed after Disconnect: the Walkman itself is
+                // still plugged in until it's unplugged.
+                Some(DevKind::HiMd(root)) if has_card(farewellui::Target::HiMd(root.clone())) => {
+                    crate::activity::info("Hi-MD", format!("Drive {} closed after Disconnect", root.display()));
+                }
+                Some(DevKind::NetMd(key)) if has_card(farewellui::Target::NetMd(key.clone())) => {
+                    let t = farewellui::Target::NetMd(key);
+                    self.farewell_unplugged(|f| f.target == t);
+                }
+                _ => self.info(format!("{label} was unplugged")),
+            }
         }
         // The first recorder plugged in goes on screen by itself.
         if let Some(id) = opened {
@@ -905,6 +966,9 @@ impl App {
                             }
                         }
                         None => {
+                            self.himd_seen = true;
+                            // Plugged in again after Disconnect: the card has done its job.
+                            self.farewells.retain(|f| f.target != farewellui::Target::HiMd(disc.root.clone()));
                             self.info(format!("Hi-MD disc found in drive {} ({} tracks)", disc.drive_name(), disc.tracks.len()));
                             opened = Some(self.add_himd(disc));
                         }
@@ -1343,6 +1407,18 @@ impl App {
                     }
                     self.dev.conn = Conn::Connected { name, demo, can_save };
                 }
+                Ev::NotFound(m) if m == device::UNKNOWN_SONY && self.himd_context() => {
+                    // The Hi-MD Walkman, still on USB with its disc stopped
+                    // (after Disconnect): nothing is wrong.
+                    self.dev.conn = Conn::Disconnected;
+                    for f in self.farewells.iter_mut().filter(|f| matches!(f.target, farewellui::Target::HiMd(_))) {
+                        if matches!(f.stage, farewellui::Stage::Saving | farewellui::Stage::Finalising | farewellui::Stage::Unplug) {
+                            f.seen_on_usb = true;
+                        }
+                    }
+                    crate::activity::info("Recorders", "The Hi-MD Walkman is still plugged in, with its disc stopped");
+                    self.dev.conn_msg = HIMD_RESTING.into();
+                }
                 Ev::NotFound(m) => {
                     self.dev.conn = Conn::Disconnected;
                     // Nothing plugged in is just how things are, not an
@@ -1372,10 +1448,27 @@ impl App {
                             };
                         }
                     }
-                    self.dev.conn_msg = m.clone();
-                    self.dev_log(false, m);
+                    // Disconnect pressed on a Net MD recorder: it's free to unplug.
+                    let ours = matches!(&self.dev.kind, DevKind::NetMd(k) if self.farewells.iter().any(|f| f.target == farewellui::Target::NetMd(k.clone()) && f.stage == farewellui::Stage::Saving));
+                    if ours {
+                        self.set_farewell_stage(farewellui::Stage::Finalising);
+                        self.dev.conn_msg = "Disconnected: you can unplug the recorder once it has finished writing to the disc. Press Connect to use it again.".into();
+                        self.dev_log(false, "Disconnected. The recorder may take a moment to finish writing to the disc: unplug it once its screen shows that has finished.".into());
+                    } else {
+                        self.dev.conn_msg = m.clone();
+                        self.dev_log(false, m);
+                    }
                 }
                 Ev::Recorders(list) => self.recorders = list,
+                Ev::OnUsb(names) => {
+                    let now = std::time::Instant::now();
+                    self.on_usb.retain(|(n, _)| names.contains(n));
+                    for n in names {
+                        if !self.on_usb.iter().any(|(m, _)| *m == n) {
+                            self.on_usb.push((n, now));
+                        }
+                    }
+                }
                 Ev::Disc(mut d) => {
                     if self.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_EMPTYDISC").is_some() {
                         // Preview of a blank disc being recorded (nothing is changed).
@@ -1438,9 +1531,41 @@ impl App {
                 }
                 Ev::Info(s) => self.dev_log(false, s),
                 Ev::Error(s) => self.dev_log(true, s),
-                Ev::DriverNeeded(d) => self.dev.driver_needed = d,
+                // The Hi-MD Walkman with its disc stopped needs no driver.
+                Ev::DriverNeeded(Some((_, _, false))) if self.himd_context() => self.dev.driver_needed = None,
+                // Nor does one in Hi-MD mode that Windows is still setting up
+                // as a drive (WinUSB would stop it ever becoming one).
+                Ev::DriverNeeded(Some((_, id, _))) if crate::usbdriver::is_himd_instance(&id) => self.dev.driver_needed = None,
+                Ev::DriverNeeded(d) => {
+                    // The stopped Walkman has gone from USB: it was unplugged.
+                    // (Nothing on USB says which Walkman went, so every Hi-MD
+                    // card that saw its Walkman resting is told.)
+                    let resting = |f: &farewellui::Farewell| f.seen_on_usb && matches!(f.target, farewellui::Target::HiMd(_));
+                    if d.is_none() && self.farewells.iter().any(resting) {
+                        if self.dev.conn_msg == HIMD_RESTING {
+                            self.dev.conn_msg = String::new();
+                        }
+                        self.farewell_unplugged(resting);
+                    }
+                    self.dev.driver_needed = d
+                }
+                Ev::Ejected(Ok(())) => {
+                    self.dev_log(false, "All saved. The recorder is now finalising the disc (its screen shows \"Accessing\"): unplug it once that has finished.".into());
+                    self.set_farewell_stage(farewellui::Stage::Finalising);
+                }
+                Ev::Ejected(Err(e)) => {
+                    self.dev_log(true, format!("Couldn't disconnect the recorder yet: {e}"));
+                    self.set_farewell_stage(farewellui::Stage::Failed(e));
+                }
                 Ev::DriverInstalling(b) => {
                     self.dev.driver_installing = b;
+                    if !b && self.show_usb {
+                        self.usb_list = crate::usbdriver::list_usb();
+                    }
+                }
+                Ev::WrongDriver(w) => self.wrong_driver = w,
+                Ev::DriverRestoring(b) => {
+                    self.restoring_driver = b;
                     if !b && self.show_usb {
                         self.usb_list = crate::usbdriver::list_usb();
                     }
@@ -1543,6 +1668,9 @@ impl App {
         self.cancels.cancel(id);
         if let Some(q) = self.queue.iter().find(|q| q.job.id == id) {
             crate::activity::info("Recording", format!("Cancel asked for \"{}\" (it was: {})", q.job.title, q.state.describe()));
+            if let Some(p) = &q.job.path {
+                crate::audio::forget_read_ahead(p);
+            }
         }
         if let Some(q) = self.queue.iter_mut().find(|q| q.job.id == id) {
             q.state = match &q.state {
@@ -1748,28 +1876,147 @@ impl App {
         }
     }
 
-    /// Rename the Hi-MD disc (None) or one of its tracks (Some(position)).
-    fn himd_rename(&mut self, track: Option<usize>, name: String) {
-        if self.dev.himd_busy {
+    /// Change the Hi-MD disc in the background: `work` runs the writer and
+    /// gives what to say when it's done (nothing if empty). The disc is read
+    /// again afterwards.
+    fn himd_task(&mut self, busy: &str, work: impl FnOnce(&std::path::Path, &dyn Fn(Ev)) -> Result<String, String> + Send + 'static) {
+        if self.dev.himd_busy || self.transferring() {
             self.error("Wait for the current transfer to finish");
             return;
         }
         let Some(root) = self.dev.himd.as_ref().map(|d| d.root.clone()) else { return };
-        let r = match track {
-            None => crate::himd_write::rename_disc(&root, &name),
-            Some(i) => crate::himd_write::rename_track(&root, i, &name),
-        };
-        match r {
-            Ok(()) => {
-                match track {
-                    None if name.trim().is_empty() => self.info("Removed the Hi-MD disc's title"),
-                    None => self.info(format!("Renamed the Hi-MD disc to \"{}\"", name.trim())),
-                    Some(i) => self.info(format!("Renamed track {} to \"{}\"", i + 1, name.trim())),
-                }
-                self.reload_himd();
+        self.dev.himd_busy = true;
+        self.dev.busy = Some(busy.to_string());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.dev.himd_ev = Some(rx);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let send = |e: Ev| {
+                let _ = tx.send(e);
+                ctx.request_repaint();
+            };
+            match work(&root, &send) {
+                Ok(m) if !m.is_empty() => send(Ev::Info(m)),
+                Ok(_) => {}
+                Err(e) => send(Ev::Error(e)),
             }
-            Err(e) => self.error(format!("Couldn't rename: {e}")),
+            send(Ev::Idle);
+        });
+    }
+
+    /// The Hi-MD disc's play-order positions of tracks in the list shown.
+    fn himd_positions(&self, shown: &[u16]) -> Vec<usize> {
+        let Some(d) = &self.dev.himd else { return Vec::new() };
+        shown.iter().filter_map(|i| d.tracks.get(*i as usize)).map(|t| t.pos).collect()
+    }
+
+    /// Rename the Hi-MD disc (None) or one of its tracks (Some(index shown)).
+    fn himd_rename(&mut self, track: Option<usize>, name: String) {
+        let pos = track.map(|i| self.himd_positions(&[i as u16]).first().copied().unwrap_or(i));
+        self.himd_task("Renaming", move |root, _| {
+            match pos {
+                None => crate::himd_write::rename_disc(root, &name),
+                Some(p) => crate::himd_write::rename_track(root, p, &name),
+            }
+            .map_err(|e| format!("Couldn't rename: {e}"))?;
+            Ok(match track {
+                None if name.trim().is_empty() => "Removed the Hi-MD disc's title".to_string(),
+                None => format!("Renamed the Hi-MD disc to \"{}\"", name.trim()),
+                Some(i) => format!("Renamed track {} to \"{}\"", i + 1, name.trim()),
+            })
+        });
+    }
+
+    /// Name the Hi-MD disc and several of its tracks at once ("Name from album").
+    fn himd_rename_many(&mut self, disc_title: Option<String>, names: Vec<(u16, String)>) {
+        let names: Vec<(usize, String)> = names.into_iter().filter_map(|(i, n)| self.himd_positions(&[i]).first().map(|p| (*p, n))).collect();
+        self.himd_task("Writing the track names", move |root, _| {
+            crate::himd_write::rename_many(root, disc_title.as_deref(), &names).map_err(|e| format!("Couldn't write the names: {e}"))?;
+            Ok(String::new())
+        });
+    }
+
+    /// Delete tracks (indexes shown) from the Hi-MD disc.
+    fn himd_delete(&mut self, shown: Vec<u16>) {
+        let positions = self.himd_positions(&shown);
+        let n = positions.len();
+        self.dev.disc_sel.clear();
+        self.himd_task(&format!("Deleting {n} track{}", if n == 1 { "" } else { "s" }), move |root, _| {
+            let before = crate::himd_write::disk_space(root).map(|s| s.0);
+            crate::himd_write::delete_tracks(root, &positions).map_err(|e| format!("Couldn't delete: {e}"))?;
+            let freed = crate::himd_write::disk_space(root).map(|s| s.0).zip(before).map(|(a, b)| a.saturating_sub(b)).unwrap_or(0);
+            let what = if n == 1 { "1 track".to_string() } else { format!("{n} tracks") };
+            Ok(if freed >= 1 << 20 {
+                format!("Deleted {what} from the Hi-MD disc and freed {:.0} MB", freed as f64 / 1_048_576.0)
+            } else {
+                format!(
+                    "Deleted {what} from the Hi-MD disc. Their space comes back when the tracks after them are deleted too, or the disc is erased \
+                     (the music on a Hi-MD disc sits in one file, and Disc Harbor adds new tracks at its end)"
+                )
+            })
+        });
+    }
+
+    /// Move a Hi-MD track (indexes shown) and keep it selected.
+    fn himd_move(&mut self, from: u16, to: u16) {
+        let (Some(&a), Some(&b)) = (self.himd_positions(&[from]).first(), self.himd_positions(&[to]).first()) else { return };
+        self.dev.disc_sel = [to].into();
+        self.dev.disc_anchor = Some(to);
+        self.himd_task("Moving the track", move |root, _| {
+            crate::himd_write::move_track(root, a, b).map_err(|e| format!("Couldn't move the track: {e}"))?;
+            Ok(String::new())
+        });
+    }
+
+    /// Replace the Hi-MD disc's groups (track indexes shown).
+    fn himd_set_groups(&mut self, groups: Vec<crate::himd::HimdGroup>, done: String) {
+        let Some(d) = &self.dev.himd else { return };
+        let list: Vec<crate::himd_write::Group> = groups
+            .iter()
+            .filter_map(|g| Some(crate::himd_write::Group { first: d.tracks.get(g.first)?.pos, last: d.tracks.get(g.last)?.pos, title: g.title.clone() }))
+            .collect();
+        self.himd_task("Saving the groups", move |root, _| {
+            crate::himd_write::set_groups(root, &list).map_err(|e| format!("Couldn't change the groups: {e}"))?;
+            Ok(done)
+        });
+    }
+
+    /// Copy Hi-MD tracks (indexes shown) to a folder on the computer.
+    fn himd_save(&mut self, shown: Vec<u16>, dir: PathBuf) {
+        let Some(d) = &self.dev.himd else { return };
+        let mut exports = Vec::new();
+        for i in &shown {
+            let Some(t) = d.tracks.get(*i as usize) else { continue };
+            let file = crate::himd_write::export_file(&dir, *i as usize, &t.title, t.codec);
+            // Two selected tracks can't be given the same name.
+            let file = if exports.iter().any(|e: &crate::himd_write::Export| e.file == file) { file.with_file_name(format!("{} {}", i + 1, file.file_name().unwrap_or_default().to_string_lossy())) } else { file };
+            exports.push(crate::himd_write::Export { pos: t.pos, file });
         }
+        let n = exports.len();
+        let busy = if n == 1 { "Copying the track to the computer".to_string() } else { format!("Copying track 1 of {n} to the computer") };
+        self.himd_task(&busy, move |root, send| {
+            let mut at = usize::MAX;
+            let r = crate::himd_write::export_tracks(root, &exports, &mut |i, f| {
+                if i != at && n > 1 {
+                    at = i;
+                    send(Ev::Busy(format!("Copying track {} of {n} to the computer", i + 1)));
+                }
+                send(Ev::JobProgress(u64::MAX, f));
+            }, &|_| false)
+            .map_err(|e| format!("Couldn't copy from the Hi-MD disc: {e}"))?;
+            let mut saved = Vec::new();
+            for (x, r) in exports.iter().zip(&r) {
+                match r {
+                    Ok(()) => saved.push(x.file.clone()),
+                    Err(e) => send(Ev::Error(format!("Couldn't copy track {} to the computer: {e}", x.pos + 1))),
+                }
+            }
+            Ok(match saved.as_slice() {
+                [] => String::new(),
+                [one] => format!("Saved {}", one.display()),
+                many => format!("Saved {} tracks in {}", many.len(), dir.display()),
+            })
+        });
     }
 
     /// End the Hi-MD session: safely remove the recorder, so it stops its
@@ -1781,7 +2028,9 @@ impl App {
         }
         let Some(root) = self.dev.himd.as_ref().map(|d| d.root.clone()) else { return };
         self.dev.himd_busy = true;
-        self.dev.busy = Some("Disconnecting the recorder".into());
+        self.dev.busy = Some("Finishing up: the recorder is stopping its disc".into());
+        self.begin_farewell(farewellui::Target::HiMd(root.clone()));
+        crate::activity::info("Hi-MD", format!("Disconnect: asking the recorder at {} to finish saving and stop its disc", root.display()));
         let (tx, rx) = std::sync::mpsc::channel();
         self.dev.himd_ev = Some(rx);
         let ctx = self.ctx.clone();
@@ -1790,10 +2039,10 @@ impl App {
                 let _ = tx.send(e);
                 ctx.request_repaint();
             };
-            match crate::eject::disconnect(&root) {
-                Ok(()) => send(Ev::Info("Disconnected the Hi-MD recorder: it has stopped its disc and can be unplugged. Unplug it and plug it in again to use it here.".into())),
-                Err(e) => send(Ev::Error(format!("Couldn't disconnect the recorder: {e}"))),
-            }
+            let timer = crate::activity::Timer::start();
+            let r = crate::eject::disconnect(&root);
+            crate::activity::info("Hi-MD", format!("Disconnect {} ({})", if r.is_ok() { "finished" } else { "didn't work" }, timer.took()));
+            send(Ev::Ejected(r));
             send(Ev::Idle);
         });
     }
@@ -1974,6 +2223,9 @@ impl App {
                 }
             }
             let _idle = IdleAtEnd(tx.clone(), ctx.clone());
+            // The music is read in the background, a track or two ahead, so
+            // a slow network folder doesn't hold up each conversion.
+            crate::audio::read_ahead(jobs.iter().map(|j| j.1.clone()).collect());
             let send = |e: Ev| {
                 let _ = tx.send(e);
                 ctx.request_repaint();
@@ -2017,8 +2269,10 @@ impl App {
                             if group.len() == 1 {
                                 let (_, path, title, artist, album) = &group[0];
                                 send(Ev::JobStage(first, format!("Converting to {}", mode.short())));
-                                hw::prepare(path, mode, title, artist, album, &encoder, &mut |s| send(Ev::JobStage(first, s.to_string())))
-                                    .map(|p| vec![p])
+                                hw::prepare(path, mode, title, artist, album, &encoder, &mut |s| send(Ev::JobStage(first, s.to_string())), &mut |f| {
+                                    send(Ev::JobProgress(first, f))
+                                })
+                                .map(|p| vec![p])
                             } else {
                                 send(Ev::JobStage(first, format!("Encoding {} tracks in {} as one (gapless)", group.len(), mode.short())));
                                 let tracks: Vec<_> = group.iter().map(|(_, p, t, ar, al)| (p.clone(), t.clone(), ar.clone(), al.clone())).collect();
@@ -2080,6 +2334,10 @@ impl App {
                 // batch is signed at the end.
                 let mut current = usize::MAX;
                 let mut progress = |i: usize, f: f32| {
+                    // (Finishing the disc shows once every track says "Written".)
+                    if i == hw::FINISHING || i >= ids.len() {
+                        return;
+                    }
                     if i != current {
                         current = i;
                         send(Ev::JobStage(ids[i], "Writing".into()));
@@ -3583,7 +3841,11 @@ impl App {
                             PlayState::NoDisc => "No disc in the recorder",
                             _ => "Reading the disc...",
                         }).size(16.0).color(TEXT));
-                        ui.label(RichText::new("Insert a disc, then press Reload disc.").color(DIM));
+                        let hint = match self.dev.play.0 {
+                            PlayState::NoDisc => "Insert a disc and it loads by itself.",
+                            _ => "The recorder is reading its disc. It shows here by itself in a moment.",
+                        };
+                        ui.label(RichText::new(hint).color(DIM));
                     });
                     return;
                 };
@@ -3779,6 +4041,9 @@ impl App {
                     Conn::Connected { .. } => {
                         let busy = self.transferring() || self.dev.busy.is_some();
                         if ui.add_enabled(!busy, egui::Button::new("Disconnect").small()).on_disabled_hover_text("Wait for recording to finish").clicked() {
+                            if let DevKind::NetMd(key) = &kind {
+                                self.begin_farewell(farewellui::Target::NetMd(key.clone()));
+                            }
                             self.cmd(Cmd::Disconnect);
                         }
                         if ui.add_enabled(!busy, egui::Button::new("Reload disc").small()).clicked() {
@@ -3797,6 +4062,112 @@ impl App {
             });
         });
         ui.add_space(6.0);
+    }
+
+    /// A recorder that has appeared on USB but hasn't got its tab yet (it's
+    /// still reading its disc, or its drive is being set up): name and when.
+    fn arriving(&self) -> Option<(String, std::time::Instant)> {
+        // A Walkman resting after Disconnect stays on USB: not a new arrival.
+        if self.himd_farewell() {
+            return None;
+        }
+        if self.shot.is_some() {
+            if let Ok(name) = std::env::var("DISC_HARBOR_PREVIEW_ARRIVING") {
+                let at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(12)).unwrap_or_else(std::time::Instant::now);
+                return (!name.is_empty()).then_some((name, at));
+            }
+        }
+        self.on_usb
+            .iter()
+            .filter(|(_, t)| self.last_tab_added.is_none_or(|a| *t > a) && t.elapsed() < std::time::Duration::from_secs(90))
+            .max_by_key(|(_, t)| *t)
+            .cloned()
+    }
+
+    /// On "Find recorders": that it's watching, how long a recorder takes to
+    /// show up, and a recorder on its way once it's on USB.
+    fn arrival_card(&mut self, ui: &mut egui::Ui) {
+        let t = ui.input(|i| i.time);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        let w = 460.0f32.min(ui.available_width() - 40.0).max(200.0);
+        let mut wrong = self.wrong_driver.clone();
+        if self.shot.is_some() {
+            if let Ok(m) = std::env::var("DISC_HARBOR_PREVIEW_WRONGDRIVER") {
+                wrong = Some((m, "USB\\VID_054C&PID_0185\\PREVIEW".into()));
+            }
+        }
+        if let Some((model, id)) = wrong {
+            egui::Frame::new()
+                .fill(PANEL2)
+                .stroke(Stroke::new(1.0, AMBER.gamma_multiply(0.7)))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(w);
+                    ui.label(RichText::new(format!("{model} (Hi-MD mode) can't show up as a drive")).strong().color(AMBER));
+                    ui.add_space(2.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "On this USB socket, Windows has given it the Net MD driver (WinUSB) instead of its own USB storage driver, so it never becomes a drive and its tab can't open. Press the button to put its own driver back (Windows asks for permission once), or plug it into a different USB socket.",
+                            )
+                            .size(12.0)
+                            .color(DIM),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let busy = self.restoring_driver;
+                        let b = egui::Button::new(RichText::new("Put its own driver back").color(BG)).fill(AMBER);
+                        if ui.add_enabled(!busy, b).clicked() {
+                            crate::activity::info("Recorders", format!("Putting the USB storage driver back on {model} ({id})"));
+                            self.scout_cmd(Cmd::RestoreDriver(id.clone()));
+                        }
+                        if busy {
+                            ui.add(egui::Spinner::new());
+                            ui.label(RichText::new("Choose Yes when Windows asks...").color(DIM));
+                        }
+                    });
+                });
+        } else if let Some((name, since)) = self.arriving() {
+            egui::Frame::new()
+                .fill(PANEL2)
+                .stroke(Stroke::new(1.0, AMBER.gamma_multiply(0.5)))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(w);
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(14.0).color(AMBER));
+                        ui.label(RichText::new(format!("{name} is plugged in and getting ready")).strong().color(TEXT));
+                        let s = since.elapsed().as_secs();
+                        ui.label(RichText::new(format!("{}:{:02}", s / 60, s % 60)).monospace().color(DIM));
+                    });
+                    let what = if name.contains("Hi-MD") {
+                        "It's reading its disc, then the computer sets it up as a drive. Its tab opens by itself, usually within 30 seconds."
+                    } else {
+                        "It's reading its disc. Its tab opens by itself in a moment."
+                    };
+                    ui.add(egui::Label::new(RichText::new(what).size(12.0).color(DIM)).wrap());
+                });
+        } else {
+            // Centred lines, led by a slowly pulsing dot: it's watching.
+            let a = 0.45 + 0.4 * (t * 2.5).sin().abs() as f32;
+            let mut job = egui::text::LayoutJob::default();
+            job.halign = Align::Center;
+            let font = egui::FontId::proportional(12.0);
+            job.append("●  ", 0.0, egui::TextFormat { font_id: font.clone(), color: GREEN.gamma_multiply(a), ..Default::default() });
+            job.append(
+                "Watching for recorders. After you plug one in, give it up to 30 seconds: it reads its disc before the computer can see it. There's no need to press anything.",
+                0.0,
+                egui::TextFormat { font_id: font, color: DIM, ..Default::default() },
+            );
+            ui.scope(|ui| {
+                ui.set_max_width(w);
+                ui.add(egui::Label::new(job).wrap());
+            });
+        }
     }
 
     fn no_recorder(&mut self, ui: &mut egui::Ui) {
@@ -3818,7 +4189,8 @@ impl App {
             ui.label(RichText::new(heading).size(18.0).color(TEXT));
             ui.add_space(4.0);
             if !self.dev.conn_msg.is_empty() {
-                let col = if self.dev.conn == Conn::Searching { DIM } else { AMBER };
+                let calm = self.dev.conn == Conn::Searching || self.dev.conn_msg == HIMD_RESTING || self.dev.conn_msg.starts_with("Disconnected: you can unplug");
+                let col = if calm { DIM } else { AMBER };
                 ui.add(egui::Label::new(RichText::new(&self.dev.conn_msg).color(col)).wrap());
             } else if scout {
                 ui.add(
@@ -3827,6 +4199,10 @@ impl App {
                     )
                     .wrap(),
                 );
+            }
+            if scout && self.dev.conn != Conn::Searching {
+                ui.add_space(10.0);
+                self.arrival_card(ui);
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -4005,6 +4381,8 @@ impl App {
                 );
             });
         ui.add_space(6.0);
+        self.himd_actions(ui, disc);
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             let busy = self.dev.himd_busy;
             if ui.add_enabled(!busy, egui::Button::new("Rename disc")).clicked() {
@@ -4012,14 +4390,6 @@ impl App {
                 self.rename_disc = Some(start);
                 self.focus_dialog = true;
             }
-            if ui
-                .add_enabled(!busy && cfg!(target_os = "windows"), egui::Button::new(RichText::new("Erase disc").color(RED)))
-                .on_hover_text("Erase every track on this Hi-MD disc (other files stored on it are kept)")
-                .clicked()
-            {
-                self.confirm = Some(Confirm::EraseDisc);
-            }
-            self.jcard_button(ui, !disc.tracks.is_empty());
             ui.separator();
             if ui.button("Make an SP disc...").on_hover_text("How to record SP, LP2 or LP4 for any MiniDisc player").clicked() {
                 self.show_sp_help = true;
@@ -4053,8 +4423,24 @@ impl App {
             });
             return;
         }
+        let n = disc.tracks.len() as u16;
+        self.dev.disc_sel.retain(|i| *i < n);
+        let busy = self.dev.himd_busy || self.transferring();
+        let mods = ui.input(|i| i.modifiers);
+        let mut clicked = None;
         egui::ScrollArea::vertical().id_salt("himd").auto_shrink([false, false]).show(ui, |ui| {
+            let mut last_group: Option<usize> = None;
             for (i, t) in disc.tracks.iter().enumerate() {
+                // A group's name above its first track.
+                let group = disc.groups.iter().position(|g| (g.first..=g.last).contains(&i));
+                if group != last_group {
+                    if let Some(g) = group {
+                        let name = &disc.groups[g].title;
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(if name.is_empty() { "(unnamed group)" } else { name }).size(12.0).strong().color(AMBER));
+                    }
+                    last_group = group;
+                }
                 let or_dash = |s: &str| if s.is_empty() { "-".to_string() } else { s.to_string() };
                 let cells = [
                     format!("{:02}", i + 1),
@@ -4064,15 +4450,26 @@ impl App {
                     fmt_time(t.secs),
                     t.format(),
                 ];
-                let r = table_row(ui, &cells, &cols, false, i % 2 == 1, None, 1);
-                if r.double_clicked() && !self.dev.himd_busy {
+                let r = table_row(ui, &cells, &cols, self.dev.disc_sel.contains(&(i as u16)), i % 2 == 1, None, 1);
+                if r.clicked() {
+                    clicked = Some(i as u16);
+                }
+                if r.double_clicked() && !busy {
                     self.rename_track = Some((i as u16, t.title.clone()));
                     self.focus_dialog = true;
                 }
                 r.context_menu(|ui| {
-                    if ui.add_enabled(!self.dev.himd_busy, egui::Button::new("Rename...")).clicked() {
+                    if ui.add_enabled(!busy, egui::Button::new("Rename...")).clicked() {
                         self.rename_track = Some((i as u16, t.title.clone()));
                         self.focus_dialog = true;
+                        ui.close();
+                    }
+                    if ui.add_enabled(!busy, egui::Button::new("Save to PC...")).clicked() {
+                        self.himd_pick_save_folder(vec![i as u16]);
+                        ui.close();
+                    }
+                    if ui.add_enabled(!busy, egui::Button::new("Delete")).clicked() {
+                        self.confirm = Some(Confirm::Delete(vec![i as u16]));
                         ui.close();
                     }
                 });
@@ -4082,7 +4479,7 @@ impl App {
                 }
                 tip.push_str(&format!("{} kbps", t.kbps));
                 if t.protected {
-                    tip.push_str(" - copy-protected");
+                    tip.push_str(" - encrypted on the disc");
                 }
                 r.on_hover_text(tip);
             }
@@ -4091,6 +4488,123 @@ impl App {
         if let Some(id) = cancel_track {
             self.cancel_job(id);
         }
+        if let Some(i) = clicked {
+            self.select_disc_track(i, mods);
+        }
+        let no_dialog = self.rename_track.is_none() && self.rename_disc.is_none() && self.group_name.is_none() && self.confirm.is_none();
+        if no_dialog && !busy && !ui.ctx().egui_wants_keyboard_input() {
+            if ui.input(|i| i.key_pressed(Key::Delete)) && !self.dev.disc_sel.is_empty() {
+                self.confirm = Some(Confirm::Delete(self.dev.disc_sel.iter().copied().collect()));
+            }
+            if ui.input(|i| i.key_pressed(Key::F2)) && self.dev.disc_sel.len() == 1 {
+                let i = *self.dev.disc_sel.iter().next().unwrap();
+                self.rename_track = Some((i, disc.tracks[i as usize].title.clone()));
+                self.focus_dialog = true;
+            }
+        }
+    }
+
+    /// A click on a track in the disc's list: select it (Ctrl adds or takes
+    /// away one, Shift a run from the last one clicked).
+    fn select_disc_track(&mut self, i: u16, mods: egui::Modifiers) {
+        if mods.shift {
+            if let Some(a) = self.dev.disc_anchor {
+                let (lo, hi) = if a < i { (a, i) } else { (i, a) };
+                if !mods.command {
+                    self.dev.disc_sel.clear();
+                }
+                self.dev.disc_sel.extend(lo..=hi);
+                return;
+            }
+        }
+        if mods.command {
+            if !self.dev.disc_sel.remove(&i) {
+                self.dev.disc_sel.insert(i);
+            }
+        } else {
+            self.dev.disc_sel = [i].into();
+        }
+        self.dev.disc_anchor = Some(i);
+    }
+
+    /// Ask where to save Hi-MD tracks, then copy them there.
+    fn himd_pick_save_folder(&mut self, tracks: Vec<u16>) {
+        let start = self.settings.save_folder.clone().or_else(dirs::audio_dir);
+        let mut dlg = rfd::FileDialog::new().set_title(if tracks.len() == 1 { "Save the track in..." } else { "Save the tracks in..." });
+        if let Some(s) = start {
+            dlg = dlg.set_directory(s);
+        }
+        if let Some(dir) = dlg.pick_folder() {
+            self.settings.save_folder = Some(dir.clone());
+            self.settings.save();
+            self.himd_save(tracks, dir);
+        }
+    }
+
+    /// The Hi-MD disc's track tools, the same as for a Net MD disc.
+    fn himd_actions(&mut self, ui: &mut egui::Ui, disc: &crate::himd::HimdDisc) {
+        let sel: Vec<u16> = self.dev.disc_sel.iter().copied().filter(|i| (*i as usize) < disc.tracks.len()).collect();
+        let n = disc.tracks.len() as u16;
+        let busy = self.dev.himd_busy || self.transferring();
+        let writer = crate::himd_write::available();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let one = sel.len() == 1;
+            let edit = !busy && writer;
+            if ui.add_enabled(one && edit, egui::Button::new("Rename")).on_hover_text("Rename the selected track (F2)").clicked() {
+                let i = sel[0];
+                self.rename_track = Some((i, disc.tracks[i as usize].title.clone()));
+                self.focus_dialog = true;
+            }
+            if ui
+                .add_enabled(n > 0 && edit, egui::Button::new("Name from album..."))
+                .on_hover_text("Say which album is on the disc: its track names are looked up on MusicBrainz, checked against the track lengths, and can be corrected before they're written")
+                .clicked()
+            {
+                self.open_album_namer();
+            }
+            if ui.add_enabled(one && edit && sel[0] > 0, egui::Button::new("Move up")).clicked() {
+                self.himd_move(sel[0], sel[0] - 1);
+            }
+            if ui.add_enabled(one && edit && sel[0] + 1 < n, egui::Button::new("Move down")).clicked() {
+                self.himd_move(sel[0], sel[0] + 1);
+            }
+            if ui
+                .add_enabled(!sel.is_empty() && edit, egui::Button::new(RichText::new("Delete").color(if sel.is_empty() { DIM } else { RED })))
+                .on_hover_text("Delete the selected tracks from the disc (Del)")
+                .clicked()
+            {
+                self.confirm = Some(Confirm::Delete(sel.clone()));
+            }
+            ui.separator();
+            let contiguous = !sel.is_empty() && sel.windows(2).all(|w| w[1] == w[0] + 1);
+            if ui.add_enabled(contiguous && edit, egui::Button::new("Make group")).on_hover_text("Put the selected tracks (next to each other) into a named group").clicked() {
+                self.group_name = Some((sel.clone(), String::new()));
+                self.focus_dialog = true;
+            }
+            let in_group = sel.iter().any(|i| disc.group_of(*i as usize).is_some());
+            if ui.add_enabled(in_group && edit, egui::Button::new("Ungroup")).on_hover_text("Take the selected tracks' groups away (the tracks stay)").clicked() {
+                let groups: Vec<crate::himd::HimdGroup> = disc.groups.iter().filter(|g| !sel.iter().any(|t| (g.first..=g.last).contains(&(*t as usize)))).cloned().collect();
+                let k = disc.groups.len() - groups.len();
+                self.himd_set_groups(groups, format!("Removed {k} group{}", if k == 1 { "" } else { "s" }));
+            }
+            ui.separator();
+            if ui
+                .add_enabled(!sel.is_empty() && edit, egui::Button::new("Save to PC"))
+                .on_hover_text("Copy the selected tracks to this computer: PCM as WAV, LP2/LP4 as ATRAC3 WAV, ATRAC3plus as OMA, MP3 as it is")
+                .clicked()
+            {
+                self.himd_pick_save_folder(sel.clone());
+            }
+            self.jcard_button(ui, n > 0);
+            if ui
+                .add_enabled(!busy && cfg!(target_os = "windows") && writer, egui::Button::new(RichText::new("Erase disc").color(RED)))
+                .on_hover_text("Erase every track on this Hi-MD disc (other files stored on it are kept)")
+                .clicked()
+            {
+                self.confirm = Some(Confirm::EraseDisc);
+            }
+        });
     }
 
     /// The tracks of the recording session on screen, in order (cancelled and
@@ -4269,7 +4783,7 @@ impl App {
                     _ => "Cancelling...".to_string(),
                 },
             ),
-            None if all_written && self.himd_active() => ("Finishing the disc".to_string(), "Saving the track list and signing it with the recorder".to_string()),
+            None if all_written && self.himd_active() => ("Finishing the disc".to_string(), "The recorder is saving the music onto the disc, then signing it. This can take half a minute.".to_string()),
             None if total > 0 => (format!("{total} track(s) queued"), "Getting ready".to_string()),
             None => ("Working on the disc".to_string(), String::new()),
         };
@@ -4662,7 +5176,15 @@ impl App {
                             RichText::new(format!("Problem {}", e.problem)).color(RED)
                         };
                         cell(ui, w * cols[3] - 8.0, status);
-                        if !e.has_driver() && !e.instance_id.to_uppercase().contains("&MI_") {
+                        let himd = e.vid.zip(e.pid).is_some_and(|(v, p)| crate::usbdriver::is_himd_ids(v, p));
+                        if himd && e.is_winusb() {
+                            // WinUSB stops a Walkman in Hi-MD mode being a drive.
+                            if ui.add_enabled(!self.restoring_driver, egui::Button::new("Put its own driver back")).on_hover_text("Give the Walkman Windows' USB storage driver again, so it shows up as a drive").clicked() {
+                                self.scout_cmd(Cmd::RestoreDriver(e.instance_id.clone()));
+                            }
+                        } else if himd {
+                            // Windows sets it up as a drive by itself.
+                        } else if !e.has_driver() && !e.instance_id.to_uppercase().contains("&MI_") {
                             let b = egui::Button::new(RichText::new("Set up driver").color(BG)).fill(AMBER);
                             if ui.add_enabled(!self.installing_driver(), b).on_hover_text("Attach the WinUSB driver that comes with Windows").clicked() {
                                 self.scout_cmd(Cmd::InstallDriver(e.instance_id.clone()));
@@ -4794,6 +5316,30 @@ impl App {
         }
         if let Some((tracks, mut v)) = self.group_name.take() {
             match text_dialog("Name the new group", &mut v, &mut self.focus_dialog) {
+                Some(true) if self.himd_active() => {
+                    if let Some(d) = &self.dev.himd {
+                        let (lo, hi) = (*tracks.iter().min().unwrap_or(&0) as usize, *tracks.iter().max().unwrap_or(&0) as usize);
+                        // Groups the new one takes tracks from keep the longer part left over.
+                        let mut groups: Vec<crate::himd::HimdGroup> = d
+                            .groups
+                            .iter()
+                            .filter_map(|g| {
+                                let before = (g.first < lo).then(|| (g.first, g.last.min(lo - 1)));
+                                let after = (g.last > hi).then(|| (g.first.max(hi + 1), g.last));
+                                let (first, last) = match (before, after) {
+                                    (Some(b), Some(a)) => if b.1 - b.0 >= a.1 - a.0 { b } else { a },
+                                    (Some(x), None) | (None, Some(x)) => x,
+                                    (None, None) => return None,
+                                };
+                                Some(crate::himd::HimdGroup { title: g.title.clone(), first, last })
+                            })
+                            .collect();
+                        let title = if v.trim().is_empty() { "Group".to_string() } else { v.trim().to_string() };
+                        groups.push(crate::himd::HimdGroup { title: title.clone(), first: lo, last: hi });
+                        groups.sort_by_key(|g| g.first);
+                        self.himd_set_groups(groups, format!("Made the group \"{title}\""));
+                    }
+                }
                 Some(true) => {
                     if let Some(d) = &self.dev.disc {
                         let mut groups: Vec<DiscGroup> = d
@@ -4817,6 +5363,10 @@ impl App {
 
         if let Some(c) = self.confirm.take() {
             let (title, body) = match &c {
+                Confirm::Delete(l) if self.himd_active() => (
+                    "Delete tracks",
+                    format!("Delete {} track(s) from the Hi-MD disc? This can't be undone, so use Save to PC first for anything you want to keep.", l.len()),
+                ),
                 Confirm::Delete(l) => ("Delete tracks", format!("Delete {} track(s) from the disc? This can't be undone.", l.len())),
                 Confirm::EraseDisc if self.himd_active() => (
                     "Erase disc",
@@ -4831,6 +5381,7 @@ impl App {
                 ui.horizontal(|ui| {
                     if ui.add(egui::Button::new(RichText::new(title).color(Color32::WHITE)).fill(RED)).clicked() {
                         match &c {
+                            Confirm::Delete(l) if self.himd_active() => self.himd_delete(l.clone()),
                             Confirm::Delete(l) => self.cmd(Cmd::Delete(l.clone())),
                             Confirm::EraseDisc if self.himd_active() => self.himd_wipe(),
                             Confirm::EraseDisc => self.cmd(Cmd::EraseDisc),
@@ -4855,6 +5406,7 @@ impl App {
         self.update_window(ctx);
 
         self.help_window(ctx);
+        self.farewell_window(ctx);
     }
 
     fn handle_screenshot(&mut self, ctx: &egui::Context) {

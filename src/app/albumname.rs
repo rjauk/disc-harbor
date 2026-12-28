@@ -81,7 +81,7 @@ fn various(r: &ReleaseInfo) -> bool {
 impl App {
     /// Open "Name from album" for the disc on the right.
     pub(super) fn open_album_namer(&mut self) {
-        let title = self.dev.disc.as_ref().map(|d| d.title.trim().to_string()).unwrap_or_default();
+        let title = self.namer_disc().map(|d| d.title.trim().to_string()).unwrap_or_default();
         let (artist, album) = title.split_once(" - ").map(|(a, b)| (a.trim().to_string(), b.trim().to_string())).unwrap_or((String::new(), title));
         let (tx, rx) = std::sync::mpsc::channel();
         self.namer = AlbumNamer { open: true, focus: true, album, artist, tx: Some(tx), rx: Some(rx), ..Default::default() };
@@ -129,7 +129,7 @@ impl App {
             self.namer.note = Some((AMBER, "Type the album's name first".into()));
             return;
         }
-        let disc: Vec<f64> = self.dev.disc.as_ref().map(|d| d.tracks.iter().map(|t| t.secs).collect()).unwrap_or_default();
+        let disc: Vec<f64> = self.namer_disc_lens();
         let (album, artist) = (self.namer.album.clone(), self.namer.artist.clone());
         self.namer.busy = Some("Searching MusicBrainz...".into());
         self.namer.note = None;
@@ -231,7 +231,30 @@ impl App {
     }
 
     fn namer_disc_lens(&self) -> Vec<f64> {
-        self.dev.disc.as_ref().map(|d| d.tracks.iter().map(|t| t.secs).collect()).unwrap_or_default()
+        self.namer_disc().map(|d| d.tracks.iter().map(|t| t.secs).collect()).unwrap_or_default()
+    }
+
+    /// The disc being named: the Net MD disc, or the Hi-MD disc shown.
+    fn namer_disc(&self) -> Option<DiscInfo> {
+        if self.connected() {
+            return self.dev.disc.clone();
+        }
+        let h = self.dev.himd.as_ref().filter(|_| self.himd_active())?;
+        Some(DiscInfo {
+            title: h.title.clone(),
+            tracks: h
+                .tracks
+                .iter()
+                .map(|t| crate::device::DiscTrack { title: t.title.clone(), secs: t.secs, mode: "", stereo: true, protected: t.protected })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    /// The name as the disc will keep it: a Net MD disc simplifies accents,
+    /// a Hi-MD disc keeps them.
+    fn namer_as_stored(&self, name: &str) -> String {
+        if self.himd_active() { name.trim().to_string() } else { crate::audio::md_safe_title(name) }
     }
 
     /// Fill the list from an edition, lined up the way it fits best: in
@@ -301,9 +324,9 @@ impl App {
 
     /// Write the names to the disc: (disc title, (track, name) for each changed one).
     fn namer_changes(&self) -> (Option<String>, Vec<(u16, String)>) {
-        let Some(disc) = &self.dev.disc else { return (None, Vec::new()) };
+        let Some(disc) = self.namer_disc() else { return (None, Vec::new()) };
         let title = self.namer.disc_title.trim().to_string();
-        let disc_title = (!title.is_empty() && crate::audio::md_safe_title(&title) != disc.title).then_some(title);
+        let disc_title = (!title.is_empty() && self.namer_as_stored(&title) != disc.title).then_some(title);
         let tracks = self
             .namer
             .rows
@@ -312,7 +335,7 @@ impl App {
             .filter_map(|(i, row)| {
                 let name = self.namer_row_name(row);
                 let now = disc.tracks.get(i)?;
-                (!name.is_empty() && crate::audio::md_safe_title(&name) != now.title).then(|| (i as u16, name))
+                (!name.is_empty() && self.namer_as_stored(&name) != now.title).then(|| (i as u16, name))
             })
             .collect();
         (disc_title, tracks)
@@ -326,7 +349,7 @@ impl App {
             return;
         }
         self.namer_poll();
-        let Some(disc) = self.dev.disc.clone().filter(|_| self.connected()) else {
+        let Some(disc) = self.namer_disc() else {
             self.namer = AlbumNamer::default();
             return;
         };
@@ -409,7 +432,7 @@ impl App {
                 }
                 let (dt, tracks) = self.namer_changes();
                 let n = tracks.len() + dt.is_some() as usize;
-                let busy = self.dev.busy.is_some() || self.transferring();
+                let busy = self.dev.busy.is_some() || self.transferring() || self.dev.himd_busy;
                 ui.horizontal(|ui| {
                     let label = match (dt.is_some(), tracks.len()) {
                         (_, 0) if n == 0 => "Write to the disc".to_string(),
@@ -427,16 +450,22 @@ impl App {
                     if ui.button("Cancel").clicked() {
                         close = true;
                     }
-                    ui.label(RichText::new("Accents are simplified on the disc.").size(11.0).color(DIM));
+                    if !self.himd_active() {
+                        ui.label(RichText::new("Accents are simplified on the disc.").size(11.0).color(DIM));
+                    }
                 });
             });
         if write {
             let (dt, tracks) = self.namer_changes();
-            if let Some(t) = &dt {
-                self.cmd(Cmd::RenameDisc(t.clone()));
-            }
-            for (i, name) in &tracks {
-                self.cmd(Cmd::RenameTrack(*i, name.clone()));
+            if self.himd_active() {
+                self.himd_rename_many(dt.clone(), tracks.clone());
+            } else {
+                if let Some(t) = &dt {
+                    self.cmd(Cmd::RenameDisc(t.clone()));
+                }
+                for (i, name) in &tracks {
+                    self.cmd(Cmd::RenameTrack(*i, name.clone()));
+                }
             }
             let album = self.namer.release.as_ref().map(|r| r.title.clone()).unwrap_or_default();
             self.info(format!("Naming the disc from \"{album}\": {} track name{}{}", tracks.len(), if tracks.len() == 1 { "" } else { "s" }, if dt.is_some() { " and the disc's name" } else { "" }));

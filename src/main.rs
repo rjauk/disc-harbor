@@ -47,6 +47,13 @@ fn main() -> eframe::Result {
         let out = args.get(i + 2).cloned().unwrap_or_default();
         std::process::exit(usbdriver::helper_main(&id, &out));
     }
+    // Elevated helper: give a Hi-MD Walkman its USB storage driver back.
+    #[cfg(target_os = "windows")]
+    if let Some(i) = args.iter().position(|a| a == "--restore-driver") {
+        let id = args.get(i + 1).cloned().unwrap_or_default();
+        let out = args.get(i + 2).cloned().unwrap_or_default();
+        std::process::exit(usbdriver::restore_main(&id, &out));
+    }
     // From Windows Settings › Apps: take the installed copy off the computer.
     #[cfg(target_os = "windows")]
     if args.iter().any(|a| a == "--uninstall") {

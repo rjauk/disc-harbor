@@ -1,11 +1,26 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.9
+## What's new in 0.1.10
+
+- **Edit Hi-MD discs like Net MD discs.** The Hi-MD tab now has the same track tools: **Rename**, **Name from album...**, **Move up**, **Move down**, **Delete**, **Make group**, **Ungroup** and **Save to PC**. Select tracks with a click, Ctrl-click or Shift-click; Del and F2 work too. Groups show as headings in the track list. These edits only change the disc's track list, so Windows doesn't ask for permission. Deleting the most recently added tracks frees their space straight away.
+- **Copy Hi-MD tracks back to the computer.** **Save to PC** works with every Hi-MD recorder, not just the MZ-RH1: PCM comes back as a WAV file, LP2/LP4 as an ATRAC3 WAV file, Hi-SP/Hi-LP as an OMA file and MP3 as the MP3 it was. Several tracks can be saved at once.
+- **Knowing a new recorder is on its way.** A recorder can take up to about 30 seconds to show up after it's plugged in, while it reads its disc. **Find recorders** now says so, with a dot showing it's watching. As soon as the recorder appears on USB, a card says it's getting ready, with a timer, until its tab opens. The activity log notes how long each one took.
+- **Disconnecting with several recorders.** Each recorder you disconnect gets its own end-of-session card, named after it and placed side by side with any others. Disconnecting one recorder no longer replaces another's card, and it never touches a recorder that's still recording.
+- **Net MD discs load by themselves.** If a recorder connects while it's still reading its disc, the disc now appears by itself once it's ready, with no need to press **Reload disc**. Putting a new disc in loads it too, and taking a disc out clears the track list.
+- **A Hi-MD Walkman stuck on the wrong driver is spotted.** If Windows has put the Net MD driver (WinUSB) on a Walkman in Hi-MD mode, it can never become a drive, so it used to sit at "getting ready" for ever. Find recorders now says so and offers **Put its own driver back** (Windows asks for permission once). Disc Harbor no longer offers to set up a driver for a Walkman in Hi-MD mode, which is what could cause this.
+- **The end-of-session card says "Please check (recorder) has finished finalising the disc"**, and that it can then be unplugged safely.
+- **LP4 tracks saved from a Net MD disc** are now marked as joint stereo in their WAV file, as LP4 is, so other players decode them properly.
+- **A clear end to each session.** Pressing **Disconnect** opens a card that walks you through finishing up: the recorder saving and stopping its disc, then waiting while the recorder finalises the disc (its screen shows "Accessing"), then when it's safe to unplug, then "All done" once it's unplugged, with how many tracks were recorded. A Hi-MD Walkman left plugged in with its disc stopped is no longer reported as "a Sony device without a driver" error; the log says plainly what's happening instead.
+- **Copes with a slow or patchy network folder.** When several tracks are sent, the music for the next one or two is read in the background while the track before is converted or recorded, so a slow NAS no longer holds up every track (Net MD and Hi-MD). While a file is read, the track shows "Reading the music file" with how far it has got. If the network drops out for a moment, Disc Harbor waits and tries again for about half a minute before giving up. The activity log notes when a folder is reading slowly, and when each Net MD track is recorded.
+- **No more read error at the end of network files.** On Linux, network folders answer "Invalid argument" when asked to read at the very end of a file. Disc Harbor now treats that as the end of the file, so sending and previewing don't fail or pause there.
+- **Clearer finishing step on Hi-MD.** While the recorder saves the music onto the disc and signs it (it can take half a minute), the window says so, and the activity log times each step.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.10 is out (Windows and Linux).
+
+## What was new in 0.1.9
 
 - **Hi-MD sends no longer get stuck.** On Linux, sending a track from a network folder in LP4 or ATRAC3plus could sit at "Converting 0%", with Cancel stuck at "Cancelling" and Disconnect refused until the app was closed. Music is now read in full before converting, trying again if a network folder stops answering for a moment. Cancel stops converting straight away, and also stops the Hi-MD writer if it hasn't begun writing (or is still waiting for your password). Disconnect works again as soon as the send has ended, however it ended. The track shows what it's doing: "Reading the music file", then "Encoding to LP4".
 - **An activity log.** A file recording each step Disc Harbor takes (music folders being checked, network folders connecting, music being read and encoded, the Hi-MD writer starting and how far it got, cancels, errors), for working out problems afterwards. Choose how much it records in **Settings › App and updates › Activity log**, from errors only to everything. It's kept small: the newest five files of up to 2 MB each. **Open the activity log** is in Help › Problems and support.
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.9 is out (Windows and Linux).
 
 ## What was new in 0.1.8
 

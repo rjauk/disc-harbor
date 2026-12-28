@@ -24,6 +24,10 @@ pub const CANCELLED: &str = "Cancelled";
 
 /// What the scout says when nothing MiniDisc-like is plugged in (an
 /// ordinary state, not an error).
+/// A Sony USB device without a driver that isn't a known Net MD model (often
+/// a Hi-MD Walkman in Hi-MD mode, or one whose disc was stopped by Disconnect).
+pub const UNKNOWN_SONY: &str = "A Sony device without a driver is plugged in, but it isn't a known Net MD recorder. If it's a Hi-MD Walkman, insert a standard (non Hi-MD) MiniDisc so it starts in Net MD mode, then plug it in again. You can still try setting up the USB driver.";
+
 pub const NONE_PLUGGED_IN: &str = "No MiniDisc recorder found. Plug it in with its USB cable, switch it on with a disc inserted, then press Connect. Press \"USB devices\" to see what Windows can see.";
 
 /// Transfers the person has cancelled, shared between the UI and the workers.
@@ -135,6 +139,12 @@ struct Gapless {
     encoded: std::collections::HashMap<u64, Vec<u8>>,
 }
 
+/// An ATRAC file already in the mode it's sent in: it goes as it is,
+/// without being decoded.
+fn passes_through(j: &SendJob) -> bool {
+    matches!((j.mode, j.atrac), (RecMode::Lp2, Some(AtracKind::Lp2)) | (RecMode::Lp4, Some(AtracKind::Lp4)))
+}
+
 /// Can `b` be sent straight on from `a` with no gap?
 fn same_run(a: &SendJob, b: &SendJob) -> bool {
     a.run.is_some() && a.run == b.run && a.mode == b.mode && a.atrac.is_none() && b.atrac.is_none() && a.path.is_some() && b.path.is_some()
@@ -173,6 +183,8 @@ pub enum Cmd {
     SaveToPc(u16, PathBuf),
     /// Attach Windows' built-in WinUSB driver to this device (asks for admin rights).
     InstallDriver(String),
+    /// Give a Hi-MD Walkman its USB storage driver back (asks for admin rights).
+    RestoreDriver(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -204,9 +216,20 @@ pub enum Ev {
     Error(String),
     /// A recorder is plugged in but has no usable driver yet: (name, instance id, is a known Net MD model).
     DriverNeeded(Option<(String, String, bool)>),
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     DriverInstalling(bool),
     /// From the scout: the recorders ready to use, as (USB identity, name).
     Recorders(Vec<(String, String)>),
+    /// A Hi-MD recorder's Disconnect finished (or didn't).
+    Ejected(Result<(), String>),
+    /// From the scout: the recorders on USB by model, usable yet or not.
+    OnUsb(Vec<String>),
+    /// From the scout: a Hi-MD Walkman that has the WinUSB driver, so Windows
+    /// can't show it as a drive: (model, instance id).
+    WrongDriver(Option<(String, String)>),
+    /// Putting a Hi-MD Walkman's driver back is under way (or finished).
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    DriverRestoring(bool),
 }
 
 /// What a worker thread looks after.
@@ -283,8 +306,22 @@ pub struct Worker {
     role: Role,
     /// The recorders the scout reported last (None: not reported yet).
     last_recs: Option<Vec<(String, String)>>,
+    /// The recorders on USB last time the scout looked (usable yet or not).
+    last_on_usb: Option<Vec<String>>,
+    /// The Hi-MD Walkman on the wrong driver the scout reported last.
+    last_wrong: Option<Option<(String, String)>>,
     /// When talking to the recorder last crashed (to stop a reconnect loop).
     crashes: Vec<std::time::Instant>,
+    /// The disc has been read and the UI has it.
+    disc_loaded: bool,
+    /// The recorder's state at the last look.
+    last_state: PlayState,
+    /// Looks in a row that found no disc.
+    no_disc_polls: u32,
+    /// Don't try reading an unready disc again before this.
+    next_disc_try: Option<std::time::Instant>,
+    /// Reads of the disc that failed since it last loaded.
+    quiet_fails: u32,
 }
 
 pub fn spawn(ui: eframe::egui::Context, cancels: Cancels, role: Role) -> (Sender<Cmd>, Receiver<Ev>) {
@@ -305,7 +342,14 @@ pub fn spawn(ui: eframe::egui::Context, cancels: Cancels, role: Role) -> (Sender
                 cancels,
                 role,
                 last_recs: None,
+                last_on_usb: None,
+                last_wrong: None,
                 crashes: Vec::new(),
+                disc_loaded: false,
+                last_state: PlayState::Unknown,
+                no_disc_polls: 0,
+                next_disc_try: None,
+                quiet_fails: 0,
             };
             w.run(cmd_rx);
         })
@@ -412,6 +456,7 @@ impl Worker {
                 self.connect();
             }
             Cmd::InstallDriver(id) => self.install_driver(id),
+            Cmd::RestoreDriver(id) => self.restore_driver(id),
             Cmd::ConnectDemo => {
                 self.backend = Backend::Demo(DemoDevice::new());
                 self.send(Ev::Connected { name: "Demo recorder (no hardware)".into(), demo: true, can_save: true });
@@ -453,7 +498,28 @@ impl Worker {
                 }
             }
             Role::Scout => {
-                let seen = crate::usbdriver::scan();
+                let (seen, on_usb, wrong) = crate::usbdriver::scan_with_recorders();
+                if self.last_wrong.as_ref() != Some(&wrong) {
+                    if let Some((model, id)) = &wrong {
+                        crate::activity::warn(
+                            "Recorders",
+                            format!("{model} (Hi-MD mode) has the WinUSB driver on this USB port ({id}), so Windows can't show it as a drive"),
+                        );
+                    }
+                    self.last_wrong = Some(wrong.clone());
+                    self.send(Ev::WrongDriver(wrong));
+                }
+                if self.last_on_usb.as_ref() != Some(&on_usb) {
+                    let before = self.last_on_usb.clone().unwrap_or_default();
+                    for n in on_usb.iter().filter(|n| !before.contains(n)) {
+                        crate::activity::info("Recorders", format!("{n} appeared on USB"));
+                    }
+                    for n in before.iter().filter(|n| !on_usb.contains(n)) {
+                        crate::activity::info("Recorders", format!("{n} went from USB"));
+                    }
+                    self.last_on_usb = Some(on_usb.clone());
+                    self.send(Ev::OnUsb(on_usb));
+                }
                 let recs = list_recorders();
                 if self.last_recs.as_ref() != Some(&recs) {
                     self.last_recs = Some(recs.clone());
@@ -479,9 +545,7 @@ impl Worker {
                 s.name
             )));
         } else {
-            self.send(Ev::NotFound(
-                "A Sony device without a driver is plugged in, but it isn't a known Net MD recorder. If it's a Hi-MD Walkman, insert a standard (non Hi-MD) MiniDisc so it starts in Net MD mode, then plug it in again. You can still try setting up the USB driver.".into(),
-            ));
+            self.send(Ev::NotFound(UNKNOWN_SONY.into()));
         }
         self.send(Ev::DriverNeeded(Some((s.name.clone(), s.instance_id.clone(), s.known))));
         true
@@ -520,6 +584,45 @@ impl Worker {
         {
             let _ = id;
             self.send(Ev::Info("No driver is needed on this system.".into()));
+        }
+    }
+
+    /// Give a Hi-MD Walkman its USB storage driver back, so it shows up as a drive.
+    fn restore_driver(&mut self, id: String) {
+        #[cfg(target_os = "windows")]
+        {
+            self.send(Ev::DriverRestoring(true));
+            self.send(Ev::Busy("Putting the Walkman's own USB driver back - choose Yes when Windows asks".into()));
+            let result = crate::usbdriver::restore_with_prompt(&id);
+            match &result {
+                Ok(()) => crate::activity::info("Recorders", format!("Put the USB storage driver back on {id}")),
+                Err(e) => crate::activity::error("Recorders", format!("Couldn't put the USB storage driver back on {id}: {e}")),
+            }
+            // Windows finds the Walkman again with its storage driver; give it a moment.
+            if result.is_ok() {
+                for _ in 0..20 {
+                    if crate::usbdriver::himd_on_winusb(&crate::usbdriver::list_usb()).is_none() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+            self.last_wrong = None;
+            self.last_on_usb = None;
+            self.last_seen.clear();
+            self.send(Ev::DriverRestoring(false));
+            self.send(Ev::Idle);
+            match result {
+                Ok(()) => self.send(Ev::Info(
+                    "Driver put back. Windows is setting the Walkman up as a drive - it'll open in its own tab in a few seconds.".into(),
+                )),
+                Err(e) => self.send(Ev::Error(e)),
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = id;
+            self.send(Ev::Info("No driver change is needed on this system.".into()));
         }
     }
 
@@ -588,7 +691,11 @@ impl Worker {
                 let can_save = name.contains("RH1");
                 self.backend = Backend::Real { ctx, fails: 0 };
                 self.send(Ev::Connected { name, demo: false, can_save });
-                self.refresh();
+                // It may still be reading its disc: if so, it loads by itself
+                // once it's ready (no error meanwhile).
+                self.last_state = PlayState::Unknown;
+                self.quiet_fails = 0;
+                self.read_disc_now(true);
             }
             Err(e) => {
                 self.backend = Backend::None;
@@ -602,17 +709,37 @@ impl Worker {
     }
 
     fn refresh(&mut self) {
+        self.read_disc_now(false);
+    }
+
+    /// Read the disc and tell the UI. `quiet`: a try by itself (no error
+    /// in the log if the recorder isn't ready yet; it's tried again).
+    fn read_disc_now(&mut self, quiet: bool) {
         let disc = match &mut self.backend {
             Backend::None => None,
             Backend::Demo(d) => Some(d.disc.clone()),
             Backend::Real { ctx, .. } => match block_on(read_disc(ctx)) {
                 Ok(d) => Some(d),
                 Err(e) => {
-                    self.send(Ev::Error(format!("Couldn't read the disc: {e}")));
+                    self.quiet_fails += 1;
+                    // Still not readable after a while: say so once.
+                    if quiet && self.quiet_fails != 6 {
+                        crate::activity::debug("Recorders", format!("Disc not readable yet: {e}"));
+                    } else {
+                        self.send(Ev::Error(format!("Couldn't read the disc: {e}")));
+                    }
                     None
                 }
             },
         };
+        self.disc_loaded = disc.is_some();
+        if self.disc_loaded {
+            self.quiet_fails = 0;
+        }
+        self.no_disc_polls = 0;
+        if disc.is_none() {
+            self.next_disc_try = Some(std::time::Instant::now() + Duration::from_secs(3));
+        }
         if let Some(d) = &disc {
             self.groups = d.groups.clone();
             self.disc_title = d.title.clone();
@@ -648,13 +775,52 @@ impl Worker {
             },
         };
         match status {
-            Ok((state, track, time)) => self.send(Ev::Status { state, track, time }),
+            Ok((state, track, time)) => {
+                let before = std::mem::replace(&mut self.last_state, state.clone());
+                self.send(Ev::Status { state: state.clone(), track, time });
+                if matches!(self.backend, Backend::Real { .. }) {
+                    self.follow_disc(&before, &state);
+                }
+            }
             Err((fails, msg)) if fails >= 3 => {
                 self.backend = Backend::None;
                 self.send(Ev::Disc(None));
                 self.send(Ev::Disconnected(format!("Lost contact with the recorder ({msg})")));
             }
             Err(_) => {}
+        }
+    }
+
+    /// Load the disc by itself once the recorder has read it (it may still
+    /// be reading when it connects) or when a disc is put in, and let go of
+    /// it when the disc comes out.
+    fn follow_disc(&mut self, before: &PlayState, now: &PlayState) {
+        let gone = matches!(now, PlayState::NoDisc);
+        if gone {
+            self.no_disc_polls += 1;
+            // Twice in a row, so a passing hiccup doesn't hide the disc.
+            if self.disc_loaded && self.no_disc_polls >= 2 {
+                self.disc_loaded = false;
+                self.groups.clear();
+                self.disc_title.clear();
+                self.track_count = 0;
+                self.send(Ev::Disc(None));
+                crate::activity::info("Recorders", "The disc was taken out");
+            }
+            return;
+        }
+        self.no_disc_polls = 0;
+        if matches!(now, PlayState::Reading | PlayState::Unknown) {
+            return;
+        }
+        let new_disc = matches!(before, PlayState::NoDisc | PlayState::Reading);
+        let due = self.next_disc_try.is_none_or(|t| std::time::Instant::now() >= t);
+        if (new_disc || !self.disc_loaded) && due {
+            self.next_disc_try = None;
+            self.read_disc_now(true);
+            if self.disc_loaded {
+                crate::activity::info("Recorders", format!("Loaded the disc by itself ({} tracks)", self.track_count));
+            }
         }
     }
 
@@ -816,6 +982,10 @@ impl Worker {
             return;
         }
         self.send(Ev::Busy(format!("Recording {} track(s)", jobs.len())));
+        crate::activity::info("Net MD", format!("Recording {} track(s)", jobs.len()));
+        // The music is read in the background, a track or two ahead, so a
+        // slow network folder is read while the track before is recorded.
+        audio::read_ahead(jobs.iter().filter(|j| !passes_through(j)).filter_map(|j| j.path.clone()).collect());
         let mut key: Option<[u8; 8]> = None;
         // Tracks cancelled while they were being sent: the recorder can't stop
         // part-way, so they are taken off the disc again afterwards.
@@ -828,7 +998,10 @@ impl Worker {
                 continue;
             }
             self.send(Ev::JobStarted(job.id));
+            let timer = crate::activity::Timer::start();
+            crate::activity::info("Net MD", format!("\"{}\" in {:?}: {}", job.title, job.mode, job.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()));
             let result = self.prepare_gapless(&jobs, i, &mut gap).and_then(|(format, data)| {
+                crate::activity::debug("Net MD", format!("\"{}\" is ready to record ({} KB, {})", job.title, data.len() / 1024, timer.took()));
                 if self.cancels.is(job.id) {
                     return Err(CANCELLED.to_string());
                 }
@@ -886,8 +1059,11 @@ impl Worker {
                 Ok(_) => Ok(()),
                 Err(e) => Err(e),
             };
-            if let Err(e) = &result {
-                if e != CANCELLED {
+            match &result {
+                Ok(()) => crate::activity::info("Net MD", format!("Recorded \"{}\" ({} from start to finish)", job.title, timer.took().trim_start_matches("took "))),
+                Err(e) if e == CANCELLED => crate::activity::info("Net MD", format!("\"{}\" was cancelled", job.title)),
+                Err(e) => {
+                    crate::activity::error("Net MD", format!("Couldn't record \"{}\": {e}", job.title));
                     self.send(Ev::Error(format!("\"{}\": {e}", job.title)));
                 }
             }
@@ -977,17 +1153,19 @@ impl Worker {
         }
     }
 
-    /// Turn a music file into what the recorder takes: PCM for SP, ATRAC3 for LP2/LP4.
+    /// Turn a music file into what the recorder takes: PCM for SP, ATRAC3 for LP2/LP4
+    /// (an ATRAC file already in the mode asked for goes as it is: see `passes_through`).
     fn prepare_audio(&self, job: &SendJob) -> Result<(WireFormat, Vec<u8>), String> {
         let path = job.path.clone().ok_or("This is a sample track with no audio file behind it")?;
-        self.send(Ev::JobStage(job.id, "Converting".into()));
         let (format, data) = match (job.mode, job.atrac) {
             (RecMode::Lp2, Some(AtracKind::Lp2)) | (RecMode::Lp4, Some(AtracKind::Lp4)) => {
+                self.send(Ev::JobStage(job.id, "Reading the ATRAC file".into()));
                 let (_, d) = audio::read_atrac_file(&path).ok_or("Couldn't read the ATRAC file")?;
                 (if job.mode == RecMode::Lp2 { WireFormat::LP2 } else { WireFormat::LP4 }, d)
             }
             (RecMode::Sp, _) => {
-                let pcm = audio::decode_to_cd_pcm(&path)?;
+                self.send(Ev::JobStage(job.id, "Reading the music file".into()));
+                let pcm = audio::decode_to_cd_pcm_with(&path, &mut |f| self.send(Ev::JobProgress(job.id, f)))?;
                 let mut bytes = Vec::with_capacity(pcm.len() * 2);
                 for s in pcm {
                     bytes.extend_from_slice(&s.to_be_bytes());
@@ -996,8 +1174,10 @@ impl Worker {
             }
             (mode, _) => {
                 let kind = if mode == RecMode::Lp2 { AtracKind::Lp2 } else { AtracKind::Lp4 };
+                self.send(Ev::JobStage(job.id, "Reading the music file".into()));
+                let pcm = audio::decode_to_cd_pcm_with(&path, &mut |f| self.send(Ev::JobProgress(job.id, f)))?;
                 self.send(Ev::JobStage(job.id, format!("Encoding {}", if kind == AtracKind::Lp2 { "LP2" } else { "LP4" })));
-                let d = crate::encoder::encode_file(&path, kind, &job.encoder)?;
+                let d = crate::encoder::encode_pcm(&pcm, kind, &job.encoder)?;
                 (if mode == RecMode::Lp2 { WireFormat::LP2 } else { WireFormat::LP4 }, d)
             }
         };

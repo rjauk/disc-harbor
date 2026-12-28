@@ -14,6 +14,11 @@ use crate::activity;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// `progress(FINISHING, 0.0)`: every track is written and the writer is
+/// finishing the disc (saving the track list, the recorder saving everything
+/// to the disc, then signing it), which can take half a minute.
+pub const FINISHING: usize = usize::MAX;
+
 /// The writer's program file, next to Disc Harbor's own.
 pub const HELPER_FILE: &str = if cfg!(target_os = "windows") { "disc-harbor-himd.exe" } else { "disc-harbor-himd" };
 
@@ -141,15 +146,17 @@ const LOG: &str = "Hi-MD";
 
 /// Turn a music file into audio for the disc. `step` is told what's
 /// happening ("Reading the music file", "Encoding to LP4").
-pub fn prepare(path: &Path, mode: HimdMode, title: &str, artist: &str, album: &str, encoder: &str, step: &mut dyn FnMut(&str)) -> Result<Prepared, String> {
-    let r = prepare_inner(path, mode, title, artist, album, encoder, step);
+/// `reading(fraction)` is told how far reading the file has got.
+pub fn prepare(path: &Path, mode: HimdMode, title: &str, artist: &str, album: &str, encoder: &str, step: &mut dyn FnMut(&str), reading: &mut dyn FnMut(f32)) -> Result<Prepared, String> {
+    let r = prepare_inner(path, mode, title, artist, album, encoder, step, reading);
     if let Err(e) = &r {
         activity::error(LOG, format!("Couldn't prepare \"{title}\" ({}): {e}", path.display()));
     }
     r
 }
 
-fn prepare_inner(path: &Path, mode: HimdMode, title: &str, artist: &str, album: &str, encoder: &str, step: &mut dyn FnMut(&str)) -> Result<Prepared, String> {
+#[allow(clippy::too_many_arguments)]
+fn prepare_inner(path: &Path, mode: HimdMode, title: &str, artist: &str, album: &str, encoder: &str, step: &mut dyn FnMut(&str), reading: &mut dyn FnMut(f32)) -> Result<Prepared, String> {
     let size_mb = std::fs::metadata(path).map(|m| format!("{:.1} MB", m.len() as f64 / 1_048_576.0)).unwrap_or_else(|e| format!("can't see the file: {e}"));
     activity::info(LOG, format!("Preparing \"{title}\" in {}: {} ({size_mb})", mode.short(), path.display()));
     if mode == HimdMode::Mp3 {
@@ -157,19 +164,25 @@ fn prepare_inner(path: &Path, mode: HimdMode, title: &str, artist: &str, album: 
         if !is_mp3(path) {
             return Err("Not an MP3 file, so it can't go on as it is: choose PCM or an ATRAC format for it".into());
         }
-        step("Copying the MP3 file");
+        step("Reading the MP3 file");
         let timer = activity::Timer::start();
         let dir = std::env::temp_dir().join("disc-harbor");
         let _ = std::fs::create_dir_all(&dir);
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let data_file = dir.join(format!("himd-{stamp}.mp3"));
-        std::fs::copy(path, &data_file).map_err(|e| format!("Couldn't read the MP3 file: {e}"))?;
+        let bytes = crate::audio::read_whole_with(path, &mut |done, size| {
+            if let Some(s) = size.filter(|s| *s > 0) {
+                reading((done as f64 / s as f64).min(1.0) as f32);
+            }
+        })
+        .map_err(|e| format!("Couldn't read the MP3 file: {e}"))?;
+        std::fs::write(&data_file, bytes).map_err(|e| format!("Couldn't write a temporary file: {e}"))?;
         activity::info(LOG, format!("Copied the MP3 ({})", timer.took()));
         return Ok(Prepared { title: title.to_string(), artist: artist.to_string(), album: album.to_string(), format: Format::Mp3, frame_size: 0, data_file });
     }
     step("Reading the music file");
     let timer = activity::Timer::start();
-    let pcm = crate::audio::decode_to_cd_pcm(path)?;
+    let pcm = crate::audio::decode_to_cd_pcm_with(path, reading)?;
     activity::info(LOG, format!("Read {:.1} s of music ({})", pcm.len() as f64 / 2.0 / 44100.0, timer.took()));
     if mode != HimdMode::Pcm {
         step(&format!("Encoding to {}", mode.short()));
@@ -209,7 +222,7 @@ fn prepare_inner(path: &Path, mode: HimdMode, title: &str, artist: &str, album: 
 /// `i` is read.
 pub fn prepare_album(tracks: &[(PathBuf, String, String, String)], mode: HimdMode, encoder: &str, reading: &mut dyn FnMut(usize)) -> Result<Vec<Prepared>, String> {
     let (codec, format, want) = match mode {
-        HimdMode::Pcm | HimdMode::Mp3 => return tracks.iter().map(|(p, t, ar, al)| prepare(p, mode, t, ar, al, encoder, &mut |_| {})).collect(),
+        HimdMode::Pcm | HimdMode::Mp3 => return tracks.iter().map(|(p, t, ar, al)| prepare(p, mode, t, ar, al, encoder, &mut |_| {}, &mut |_| {})).collect(),
         HimdMode::Atrac3Plus352 => ("atrac3plus", Format::Atrac3plus, 1),
         HimdMode::Lp2 => ("atrac3", Format::Atrac3, 0),
         HimdMode::Lp4 => ("atrac3_lp4", Format::Atrac3, 0),
@@ -273,6 +286,27 @@ enum Action {
     RenameDisc,
     RenameTrack,
     NeedsFinishing,
+    RenameMany,
+    DeleteTracks,
+    MoveTrack,
+    SetGroups,
+    Export,
+}
+
+/// A group of tracks on a Hi-MD disc: first and last track (positions in
+/// the disc's play order, inclusive) and its name.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Group {
+    pub first: usize,
+    pub last: usize,
+    pub title: String,
+}
+
+/// A track to copy back to the computer, and the file to make.
+#[derive(Serialize, Clone, Debug)]
+pub struct Export {
+    pub pos: usize,
+    pub file: PathBuf,
 }
 
 #[derive(Serialize, Clone)]
@@ -283,12 +317,32 @@ struct Job<'a> {
     tracks: &'a [Prepared],
     title: &'a str,
     pos: usize,
+    to: usize,
+    positions: &'a [usize],
+    groups: &'a [Group],
+    names: &'a [(usize, String)],
+    disc_title: Option<&'a str>,
+    exports: &'a [Export],
     cancel_file: Option<PathBuf>,
 }
 
 impl<'a> Job<'a> {
     fn new(action: Action, root: &'a Path) -> Self {
-        Job { action, root, safety_dir: safety_dir(), tracks: &[], title: "", pos: 0, cancel_file: None }
+        Job {
+            action,
+            root,
+            safety_dir: safety_dir(),
+            tracks: &[],
+            title: "",
+            pos: 0,
+            to: 0,
+            positions: &[],
+            groups: &[],
+            names: &[],
+            disc_title: None,
+            exports: &[],
+            cancel_file: None,
+        }
     }
 }
 
@@ -370,7 +424,9 @@ fn run_at(helper: &Path, via: Option<&str>, mut job: Job, progress: &mut dyn FnM
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     cmd.stderr(std::process::Stdio::piped());
-    let what = format!("{:?} ({} track(s)) on {}", job.action, job.tracks.len(), job.root.display());
+    let count = job.tracks.len().max(job.exports.len());
+    let what = format!("{:?} ({} track(s)) on {}", job.action, count.max(job.positions.len()).max(job.names.len()), job.root.display());
+    let done_word = if matches!(job.action, Action::Export) { "copied to the computer" } else { "written" };
     match via {
         Some(v) => activity::info(LOG, format!("Starting the Hi-MD writer through {v} (the computer asks for a password): {what}")),
         None => activity::info(LOG, format!("Starting the Hi-MD writer: {what}")),
@@ -406,7 +462,6 @@ fn run_at(helper: &Path, via: Option<&str>, mut job: Job, progress: &mut dyn FnM
             }
         });
     }
-    let count = job.tracks.len();
     let mut told = 0usize;
     let mut heard = false;
     let mut gave_up = false;
@@ -427,10 +482,13 @@ fn run_at(helper: &Path, via: Option<&str>, mut job: Job, progress: &mut dyn FnM
                         let tenth = (f * 10.0) as u32;
                         if last_logged != Some((i, tenth)) {
                             last_logged = Some((i, tenth));
-                            activity::debug(LOG, format!("Writing track {}: {:.0}%", i + 1, f * 100.0));
+                            activity::debug(LOG, format!("Track {}: {:.0}%", i + 1, f * 100.0));
                         }
                         progress(i, f);
                     }
+                } else if line.trim() == "finishing" {
+                    activity::info(LOG, format!("Every track is written; finishing the disc ({} after the writer was started)", timer.took().trim_start_matches("took ")));
+                    progress(FINISHING, 0.0);
                 } else {
                     activity::debug("Hi-MD writer", line);
                 }
@@ -484,7 +542,7 @@ fn run_at(helper: &Path, via: Option<&str>, mut job: Job, progress: &mut dyn FnM
         Ok(Outcome::Done(v)) => {
             for (i, t) in v.iter().enumerate() {
                 match t {
-                    None => activity::info(LOG, format!("Track {}: written", i + 1)),
+                    None => activity::info(LOG, format!("Track {}: {done_word}", i + 1)),
                     Some(e) if e == crate::device::CANCELLED => activity::info(LOG, format!("Track {}: cancelled", i + 1)),
                     Some(e) => activity::error(LOG, format!("Track {}: {e}", i + 1)),
                 }
@@ -684,6 +742,64 @@ pub fn rename_track(root: &Path, pos: usize, title: &str) -> Result<(), String> 
     run_asking(job, &mut |_, _| {}).map(|_| ())
 }
 
+/// Rename several tracks, and the disc too when given, in one go.
+pub fn rename_many(root: &Path, disc_title: Option<&str>, names: &[(usize, String)]) -> Result<(), String> {
+    let job = Job { disc_title, names, ..Job::new(Action::RenameMany, root) };
+    run_asking(job, &mut |_, _| {}).map(|_| ())
+}
+
+/// Delete tracks (positions in the play order). Only the track list
+/// changes, so the recorder doesn't have to sign anything.
+pub fn delete_tracks(root: &Path, positions: &[usize]) -> Result<(), String> {
+    let job = Job { positions, ..Job::new(Action::DeleteTracks, root) };
+    run_asking(job, &mut |_, _| {}).map(|_| ())
+}
+
+/// Move a track to another place in the play order.
+pub fn move_track(root: &Path, from: usize, to: usize) -> Result<(), String> {
+    let job = Job { pos: from, to, ..Job::new(Action::MoveTrack, root) };
+    run_asking(job, &mut |_, _| {}).map(|_| ())
+}
+
+/// Replace the disc's groups.
+pub fn set_groups(root: &Path, groups: &[Group]) -> Result<(), String> {
+    let job = Job { groups, ..Job::new(Action::SetGroups, root) };
+    run_asking(job, &mut |_, _| {}).map(|_| ())
+}
+
+/// Copy tracks back to the computer. One result per track; `progress(i, f)`
+/// as each is read, `cancelled(i)` to skip or stop one.
+pub fn export_tracks(root: &Path, exports: &[Export], progress: &mut dyn FnMut(usize, f32), cancelled: &dyn Fn(usize) -> bool) -> Result<Vec<Result<(), String>>, String> {
+    let job = Job { exports, ..Job::new(Action::Export, root) };
+    match as_batch(run(job, progress, cancelled)) {
+        Ok(v) => Ok(track_results(v)),
+        Err(BatchError::NeedsAdmin) => Err("The Hi-MD writer asked for more rights just to read the disc.".into()),
+        Err(BatchError::Failed(e)) => Err(e),
+    }
+}
+
+/// The file a Hi-MD track is saved as on the computer: "03 Title.wav" in
+/// `dir`, with the ending that suits its format.
+pub fn export_file(dir: &Path, pos: usize, title: &str, codec: crate::himd::Codec) -> PathBuf {
+    use crate::himd::Codec;
+    let safe: String = title.chars().map(|c| if c.is_alphanumeric() || " -()'&,.".contains(c) { c } else { '_' }).collect();
+    let safe = safe.trim().trim_end_matches('.');
+    let base = format!("{:02} {}", pos + 1, if safe.is_empty() { "Track" } else { safe });
+    let ext = match codec {
+        Codec::Atrac3Plus => "oma",
+        Codec::Mp3 => "mp3",
+        _ => "wav",
+    };
+    // Don't overwrite a file that's already there.
+    let mut p = dir.join(format!("{base}.{ext}"));
+    let mut n = 2;
+    while p.exists() {
+        p = dir.join(format!("{base} ({n}).{ext}"));
+        n += 1;
+    }
+    p
+}
+
 /// Where the Hi-MD writer keeps its log and backups.
 pub fn safety_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("DiscHarbor").join("himd"))
@@ -749,6 +865,86 @@ mod tests {
         exe.ancestors().skip(1).take(6).map(|d| d.join(HELPER_FILE)).find(|p| p.is_file())
     }
 
+    /// Edits a made-up disc folder through the real writer program, the way
+    /// the app does: MP3s on, groups, a move, names, copying back, deleting.
+    /// Run by hand after building: `cargo test -- --ignored through_the_real_writer`.
+    #[test]
+    #[ignore]
+    fn edits_a_disc_through_the_real_writer() {
+        let helper = built_writer().expect("build the workspace first");
+        let root = std::env::temp_dir().join(format!("dh-himd-edit-{}", std::process::id()));
+        let dir = root.join("HMDHIFI");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        // An empty track list as a freshly formatted disc has it.
+        let mut t = vec![0u8; 0x50000];
+        t[0..4].copy_from_slice(b"TIF ");
+        let put = |t: &mut Vec<u8>, at: usize, v: u16| t[at..at + 2].copy_from_slice(&v.to_be_bytes());
+        for s in 0..2047usize {
+            put(&mut t, 0x8000 + 0x50 * s + 38, s as u16 + 1);
+        }
+        for f in 0..4095usize {
+            put(&mut t, 0x30000 + 0x10 * f + 14, f as u16 + 1);
+            put(&mut t, 0x40000 + 0x10 * f + 14, f as u16 + 1);
+        }
+        std::fs::write(dir.join("TRKIDX00.HMA"), &t).unwrap();
+        std::fs::write(dir.join("ATDATA00.HMA"), []).unwrap();
+        std::fs::write(dir.join("MCLIST00.HMA"), vec![0u8; 0x70 + 32000]).unwrap();
+        // Three small MP3s: 128 kbps frames of 417 bytes.
+        let mp3 = |seed: u8| -> Vec<u8> {
+            (0..40).flat_map(|n: u32| {
+                let mut f = vec![0xFF, 0xFB, 0x90, 0x00];
+                f.extend((4..417).map(|i| (i as u32 * 31 + n * 7 + seed as u32) as u8));
+                f
+            }).collect()
+        };
+        let tracks: Vec<Prepared> = ["One", "Two", "Three"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let data_file = root.join(format!("{name}.mp3"));
+                std::fs::write(&data_file, mp3(i as u8)).unwrap();
+                Prepared { title: name.to_string(), artist: "Artist".into(), album: "Album".into(), format: Format::Mp3, frame_size: 0, data_file }
+            })
+            .collect();
+        let run = |job: Job| match run_at(&helper, None, job, &mut |_, _| {}, &|_| false) {
+            Ok(Outcome::Done(v)) => v,
+            Ok(Outcome::Failed(e)) => panic!("failed: {e}"),
+            _ => panic!("unexpected outcome"),
+        };
+        let r = run(Job { tracks: &tracks, ..Job::new(Action::Write, &root) });
+        assert!(r.iter().all(Option::is_none), "{r:?}");
+        let read = || crate::himd::open(&root).unwrap();
+        let titles = || read().tracks.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(), ["One", "Two", "Three"]);
+
+        let groups = [Group { first: 1, last: 2, title: "Pair".into() }];
+        run(Job { groups: &groups, ..Job::new(Action::SetGroups, &root) });
+        assert_eq!(read().groups, vec![crate::himd::HimdGroup { title: "Pair".into(), first: 1, last: 2 }]);
+
+        run(Job { pos: 2, to: 0, ..Job::new(Action::MoveTrack, &root) });
+        assert_eq!(titles(), ["Three", "One", "Two"]);
+
+        let names = [(0usize, "Drei".to_string()), (2, "Zwei".to_string())];
+        run(Job { names: &names, disc_title: Some("Renamed disc"), ..Job::new(Action::RenameMany, &root) });
+        assert_eq!(titles(), ["Drei", "One", "Zwei"]);
+        assert_eq!(read().title, "Renamed disc");
+
+        let out = root.join("saved");
+        std::fs::create_dir_all(&out).unwrap();
+        let file = export_file(&out, 0, "Drei", crate::himd::Codec::Mp3);
+        assert!(file.ends_with("01 Drei.mp3"));
+        let exports = [Export { pos: 0, file: file.clone() }];
+        let r = run(Job { exports: &exports, ..Job::new(Action::Export, &root) });
+        assert!(r[0].is_none(), "{r:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), mp3(2), "the MP3 comes back as it went on");
+
+        run(Job { positions: &[0, 2], ..Job::new(Action::DeleteTracks, &root) });
+        assert_eq!(titles(), ["One"]);
+        assert!(read().groups.is_empty() || read().groups[0].first == 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A writer that says nothing (stuck starting up, or waiting for a
     /// password) is stopped when every track is cancelled, rather than waited
     /// for: what hung on Linux.
@@ -786,7 +982,7 @@ mod tests {
         let pcm: Vec<i16> = (0..44100 * 2 * 20).map(|i| ((i as f32 / 2.0 * 0.0627).sin() * 8000.0) as i16).collect();
         crate::audio::write_wav(&wav, &pcm).unwrap();
         let mut steps = Vec::new();
-        let p = prepare(&wav, HimdMode::Lp4, "Tone", "", "", "", &mut |s| steps.push(s.to_string())).unwrap();
+        let p = prepare(&wav, HimdMode::Lp4, "Tone", "", "", "", &mut |s| steps.push(s.to_string()), &mut |_| {}).unwrap();
         assert_eq!(steps, ["Reading the music file", "Encoding to LP4"]);
         assert_eq!(p.format, Format::Atrac3);
         assert_eq!(p.frame_size, 192);

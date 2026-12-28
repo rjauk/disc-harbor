@@ -2,7 +2,7 @@
 //! recognising files that are already ATRAC3 (LP2 / LP4) encoded.
 
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
@@ -335,63 +335,277 @@ pub fn read_meta(path: &Path) -> Option<TrackMeta> {
     Some(meta)
 }
 
-/// Read a whole file, start to end. Music on a network folder (a NAS
-/// opened through the file manager on Linux, say) can fail part-way with
-/// a passing error ("Invalid argument", "Input/output error") or stall for a
-/// while; a plain read from start to finish is what such folders handle
-/// best, and after an error the file is opened again and the read carries
-/// on where it stopped, up to a few times.
-pub fn read_whole(path: &Path) -> Result<Vec<u8>, String> {
+/// How long to wait before each new try after a read error: a network that
+/// drops out for a moment (Wi-Fi, a NAS waking up) gets about half a minute
+/// to come back.
+const RETRY_WAITS: [u64; 5] = [1, 2, 4, 8, 15];
+
+/// Read a whole file, start to end. Music on a network folder can fail
+/// part-way with a passing error ("Invalid argument", "The specified network
+/// name is no longer available") or crawl for a while; a plain read from
+/// start to finish is what such folders handle best, and after an error the
+/// file is opened again and the read carries on where it stopped, waiting
+/// longer each time (see `RETRY_WAITS`). If the file was read ahead (see
+/// `read_ahead`) it comes from memory, or this waits for that read to finish.
+/// `progress(done, size)` is told how far the read has got.
+pub fn read_whole_with(path: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
+    if let Some(r) = ahead::take(path, progress) {
+        return r;
+    }
+    read_from_disk(path, progress)
+}
+
+fn read_from_disk(path: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
     use std::io::{Read, Seek, SeekFrom};
     let timer = crate::activity::Timer::start();
     let size = std::fs::metadata(path).map(|m| m.len()).ok();
     let mut data: Vec<u8> = Vec::with_capacity(size.unwrap_or(0).min(1 << 30) as usize);
-    let mut retries = 0;
+    let mut retries = 0usize;
     let mut file: Option<File> = None;
     let mut chunk = vec![0u8; 1 << 20];
+    progress(0, size);
     loop {
-        let f = match &mut file {
-            Some(f) => f,
-            None => {
-                let mut f = File::open(path).map_err(|e| format!("Could not open the file: {e}"))?;
+        let step = match &mut file {
+            Some(f) => f.read(&mut chunk),
+            None => File::open(path).and_then(|mut f| {
                 if !data.is_empty() {
-                    f.seek(SeekFrom::Start(data.len() as u64)).map_err(|e| format!("Reading the file failed: {e}"))?;
+                    f.seek(SeekFrom::Start(data.len() as u64))?;
                 }
-                file.insert(f)
-            }
+                file = Some(f);
+                Err(std::io::ErrorKind::Interrupted.into())
+            }),
         };
-        match f.read(&mut chunk) {
+        match step {
             Ok(0) => break,
-            Ok(n) => data.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                data.extend_from_slice(&chunk[..n]);
+                progress(data.len() as u64, size);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            // Network folders on Linux answer "Invalid argument" instead of
+            // "nothing more" when asked to read at the very end of a file.
+            Err(e) if file.is_some() && size.is_some_and(|s| data.len() as u64 >= s) => {
+                crate::activity::debug("Reading", format!("Reached the end of {} (the folder said \"{e}\" there)", path.display()));
+                break;
+            }
+            // Not there at all: no point waiting.
+            Err(e) if file.is_none() && data.is_empty() && e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!("Could not open the file: {e}"));
+            }
             Err(e) => {
-                retries += 1;
-                crate::activity::warn("Reading", format!("Reading {} failed at {} of {} bytes: {e} (try {retries} of 4)", path.display(), data.len(), size.map(|s| s.to_string()).unwrap_or("?".into())));
-                if retries >= 4 {
+                let Some(wait) = RETRY_WAITS.get(retries) else {
                     let network = if is_network_path(path) { " The file is in a network folder: check the connection to it, or copy the music to this computer." } else { "" };
+                    crate::activity::error("Reading", format!("Gave up reading {} after {} tries: {e}", path.display(), retries + 1));
                     return Err(format!("Reading the file failed: {e}.{network}"));
-                }
+                };
+                retries += 1;
+                crate::activity::warn(
+                    "Reading",
+                    format!(
+                        "Reading {} failed at {} of {} bytes: {e}. Trying again in {wait} s ({retries} of {})",
+                        path.display(),
+                        data.len(),
+                        size.map(|s| s.to_string()).unwrap_or("?".into()),
+                        RETRY_WAITS.len()
+                    ),
+                );
                 file = None;
-                std::thread::sleep(std::time::Duration::from_millis(500 * retries));
+                std::thread::sleep(std::time::Duration::from_secs(*wait));
             }
         }
     }
-    crate::activity::debug("Reading", format!("Read {} ({} KB, {})", path.display(), data.len() / 1024, timer.took()));
+    let secs = timer.elapsed().as_secs_f64();
+    let rate = data.len() as f64 / 1024.0 / secs.max(0.001);
+    let line = format!("Read {} ({} KB, {}, {rate:.0} KB/s)", path.display(), data.len() / 1024, timer.took());
+    if secs > 5.0 && rate < 1024.0 {
+        crate::activity::info("Reading", format!("{line}: slow, the folder it's in is answering slowly at the moment"));
+    } else {
+        crate::activity::debug("Reading", line);
+    }
     Ok(data)
 }
 
-/// A file in a network folder (as far as can be told from its path).
+/// A file in a network folder (as far as can be told from its path,
+/// and on Windows from what kind of drive it's on).
 pub fn is_network_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
-    s.starts_with("\\\\") || s.starts_with("//") || s.contains("/gvfs/")
+    if s.starts_with("\\\\") || s.starts_with("//") || s.contains("/gvfs/") {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::path::Component;
+        if let Some(Component::Prefix(p)) = path.components().next() {
+            let root: Vec<u16> = format!("{}\\", p.as_os_str().to_string_lossy()).encode_utf16().chain(Some(0)).collect();
+            // SAFETY: a null-terminated drive root.
+            let kind = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) };
+            return kind == 4; // DRIVE_REMOTE: a mapped network drive
+        }
+    }
+    false
+}
+
+/// Read the music for the next tracks to be sent in the background, so a
+/// slow network folder is read while the track before is being converted or
+/// recorded, rather than holding everything up. Files are read in order,
+/// with at most two waiting in memory (a few hundred MB at the very most);
+/// `read_whole` takes them from there.
+pub fn read_ahead(paths: Vec<PathBuf>) {
+    ahead::add(paths);
+}
+
+/// A track that won't be sent after all: drop its read-ahead copy.
+pub fn forget_read_ahead(path: &Path) {
+    ahead::forget(path);
+}
+
+mod ahead {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::{Condvar, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    /// Files read and waiting to be used.
+    const MAX_READY: usize = 2;
+    const MAX_READY_BYTES: usize = 400 << 20;
+    /// Read-ahead copies nobody has asked for after this long are dropped.
+    const STALE: Duration = Duration::from_secs(600);
+
+    #[derive(Default)]
+    struct State {
+        pending: VecDeque<PathBuf>,
+        reading: Option<(PathBuf, u64, Option<u64>)>,
+        ready: Vec<(PathBuf, Instant, Result<Vec<u8>, String>)>,
+        working: bool,
+    }
+
+    fn shared() -> &'static (Mutex<State>, Condvar) {
+        static S: OnceLock<(Mutex<State>, Condvar)> = OnceLock::new();
+        S.get_or_init(Default::default)
+    }
+
+    pub fn add(paths: Vec<PathBuf>) {
+        let (m, cv) = shared();
+        let Ok(mut s) = m.lock() else { return };
+        for p in paths {
+            let known = s.pending.contains(&p) || s.ready.iter().any(|r| r.0 == p) || s.reading.as_ref().is_some_and(|r| r.0 == p);
+            if !known {
+                s.pending.push_back(p);
+            }
+        }
+        if !s.working && !s.pending.is_empty() {
+            s.working = true;
+            std::thread::Builder::new().name("read-ahead".into()).spawn(work).ok();
+        }
+        cv.notify_all();
+    }
+
+    #[cfg(test)]
+    pub fn ready_count() -> usize {
+        shared().0.lock().map(|s| s.ready.len()).unwrap_or(0)
+    }
+
+    pub fn forget(path: &Path) {
+        let (m, cv) = shared();
+        if let Ok(mut s) = m.lock() {
+            s.pending.retain(|p| p != path);
+            s.ready.retain(|r| r.0 != path);
+            cv.notify_all();
+        }
+    }
+
+    fn work() {
+        let (m, cv) = shared();
+        loop {
+            let path = {
+                let Ok(mut s) = m.lock() else { return };
+                loop {
+                    s.ready.retain(|r| r.1.elapsed() < STALE);
+                    if s.pending.is_empty() {
+                        s.working = false;
+                        return;
+                    }
+                    let bytes: usize = s.ready.iter().map(|r| r.2.as_ref().map(Vec::len).unwrap_or(0)).sum();
+                    if s.ready.len() < MAX_READY && bytes < MAX_READY_BYTES {
+                        break;
+                    }
+                    s = match cv.wait_timeout(s, Duration::from_secs(1)) {
+                        Ok((s, _)) => s,
+                        Err(_) => return,
+                    };
+                }
+                let p = s.pending.pop_front().unwrap_or_default();
+                s.reading = Some((p.clone(), 0, None));
+                p
+            };
+            crate::activity::debug("Reading", format!("Reading ahead: {}", path.display()));
+            let r = read_from_disk(&path, &mut |done, size| {
+                if let Ok(mut s) = m.lock() {
+                    if let Some(r) = &mut s.reading {
+                        r.1 = done;
+                        r.2 = size;
+                    }
+                }
+                cv.notify_all();
+            });
+            if let Ok(mut s) = m.lock() {
+                s.reading = None;
+                s.ready.push((path, Instant::now(), r));
+            }
+            cv.notify_all();
+        }
+    }
+
+    /// The file, if it was read ahead (waiting for the read to finish if it
+    /// is under way). None: read it now. A file still waiting its turn is
+    /// taken off the list and read by the caller.
+    pub fn take(path: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Option<Result<Vec<u8>, String>> {
+        let (m, cv) = shared();
+        let mut s = m.lock().ok()?;
+        loop {
+            if let Some(i) = s.ready.iter().position(|r| r.0 == path) {
+                let (_, _, r) = s.ready.remove(i);
+                cv.notify_all();
+                drop(s);
+                if let Ok(d) = &r {
+                    progress(d.len() as u64, Some(d.len() as u64));
+                    crate::activity::debug("Reading", format!("{} was already read ahead", path.display()));
+                }
+                return Some(r);
+            }
+            match &s.reading {
+                Some((p, done, size)) if p == path => {
+                    let (done, size) = (*done, *size);
+                    drop(s);
+                    progress(done, size);
+                    s = m.lock().ok()?;
+                    s = cv.wait_timeout(s, Duration::from_millis(250)).ok()?.0;
+                }
+                _ => {
+                    s.pending.retain(|p| p != path);
+                    return None;
+                }
+            }
+        }
+    }
 }
 
 /// Decode any supported file into 44.1 kHz, 16-bit, stereo samples (interleaved).
 /// The file is read in full first (see `read_whole`).
 pub fn decode_to_cd_pcm(path: &Path) -> Result<Vec<i16>, String> {
+    decode_to_cd_pcm_with(path, &mut |_| {})
+}
+
+/// The same, telling `reading(fraction)` how far reading the file has got
+/// (it can take a while from a slow network folder).
+pub fn decode_to_cd_pcm_with(path: &Path, reading: &mut dyn FnMut(f32)) -> Result<Vec<i16>, String> {
     let mut rate = 44100;
     let mut stereo: Vec<f32> = Vec::new();
-    let bytes = read_whole(path)?;
+    let bytes = read_whole_with(path, &mut |done, size| {
+        if let Some(s) = size.filter(|s| *s > 0) {
+            reading((done as f64 / s as f64).min(1.0) as f32);
+        }
+    })?;
     decode_source(Box::new(std::io::Cursor::new(bytes)), path, &mut |r, s| {
         rate = r;
         stereo.extend_from_slice(s);
@@ -416,7 +630,45 @@ pub fn decode_to_cd_pcm(path: &Path) -> Result<Vec<i16>, String> {
 /// each piece in order and returns false to stop early.
 pub fn decode_stream(path: &Path, sink: &mut dyn FnMut(u32, &[f32]) -> bool) -> Result<(), String> {
     let file = File::open(path).map_err(|e| format!("Could not open the file: {e}"))?;
-    decode_source(Box::new(file), path, sink)
+    let len = file.metadata().map(|m| m.len()).ok();
+    decode_source(Box::new(EndSafe { file, pos: 0, len }), path, sink)
+}
+
+/// A file that reads as ended, rather than failing, when it's asked to read
+/// at or past its end (network folders on Linux say "Invalid argument" there).
+struct EndSafe {
+    file: File,
+    pos: u64,
+    len: Option<u64>,
+}
+
+impl std::io::Read for EndSafe {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match std::io::Read::read(&mut self.file, buf) {
+            Ok(n) => {
+                self.pos += n as u64;
+                Ok(n)
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::Interrupted && self.len.is_some_and(|l| self.pos >= l) => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl std::io::Seek for EndSafe {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.pos = std::io::Seek::seek(&mut self.file, to)?;
+        Ok(self.pos)
+    }
+}
+
+impl symphonia::core::io::MediaSource for EndSafe {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        self.len
+    }
 }
 
 /// The same, from a file already opened (or read into memory). `path` gives
@@ -644,7 +896,9 @@ pub fn atrac3_wav_header(kind: AtracKind, data_len: u32) -> Vec<u8> {
     h.extend_from_slice(&block_align.to_le_bytes());
     h.extend_from_slice(&0u16.to_le_bytes());
     h.extend_from_slice(&14u16.to_le_bytes());
-    h.extend_from_slice(&[0x01, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00]);
+    // The coding mode (twice): LP4 is joint stereo, LP2 plain stereo.
+    let joint = (kind == AtracKind::Lp4) as u8;
+    h.extend_from_slice(&[0x01, 0x00, 0x00, 0x10, 0x00, 0x00, joint, 0x00, joint, 0x00, 0x01, 0x00, 0x00, 0x00]);
     h.extend_from_slice(b"data");
     h.extend_from_slice(&data_len.to_le_bytes());
     h
@@ -702,6 +956,45 @@ pub fn fmt_time(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Music read ahead comes from memory (here, after the file has gone),
+    /// and progress reaches the whole file.
+    #[test]
+    fn music_read_ahead_comes_from_memory() {
+        let dir = std::env::temp_dir().join(format!("dh-ahead-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("song.bin");
+        let body: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&p, &body).unwrap();
+        read_ahead(vec![p.clone()]);
+        let start = std::time::Instant::now();
+        // Wait for it to be read (it's taken off the list once it's asked for,
+        // so look without asking).
+        while start.elapsed() < std::time::Duration::from_secs(10) {
+            if ahead::ready_count() > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::fs::remove_file(&p).unwrap();
+        let mut last = (0, None);
+        let got = read_whole_with(&p, &mut |d, s| last = (d, s)).unwrap();
+        assert_eq!(got, body);
+        assert_eq!(last, (body.len() as u64, Some(body.len() as u64)));
+        // Asked for once: the copy is gone, so now it's read from the disk (and isn't there).
+        assert!(read_whole_with(&p, &mut |_, _| {}).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that isn't there fails at once, without the waits meant for a
+    /// network that has dropped out.
+    #[test]
+    fn a_missing_file_fails_straight_away() {
+        let start = std::time::Instant::now();
+        let r = read_whole_with(Path::new("/no/such/folder/song.mp3"), &mut |_, _| {});
+        assert!(r.is_err());
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
 
     #[test]
     fn wav_round_trip_and_resample() {

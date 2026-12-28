@@ -6,7 +6,8 @@
 //!
 //!   disc-harbor-himd <job.json> <result.json>
 //!
-//! The job says what to do (write tracks, erase, finish, rename, or ask
+//! The job says what to do (write tracks, erase, finish, rename, delete or
+//! move tracks, set the groups, copy tracks back to the computer, or ask
 //! whether a disc needs finishing). While writing it prints progress lines,
 //! "progress <track> <fraction>", on its output. The result file holds the
 //! outcome. Nothing else is shared between the two programs.
@@ -36,6 +37,13 @@ enum Action {
     RenameDisc,
     RenameTrack,
     NeedsFinishing,
+    /// Rename several tracks (and perhaps the disc) at once.
+    RenameMany,
+    DeleteTracks,
+    MoveTrack,
+    SetGroups,
+    /// Copy tracks back to the computer.
+    Export,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +62,23 @@ struct Job {
     /// Which track to rename (position in play order).
     #[serde(default)]
     pos: usize,
+    /// Where to move the track to (position in play order).
+    #[serde(default)]
+    to: usize,
+    /// Tracks to delete (positions in play order).
+    #[serde(default)]
+    positions: Vec<usize>,
+    /// The disc's new groups.
+    #[serde(default)]
+    groups: Vec<write::Group>,
+    /// Renaming several tracks: (position, new name); and the disc's new name.
+    #[serde(default)]
+    names: Vec<(usize, String)>,
+    #[serde(default)]
+    disc_title: Option<String>,
+    /// Tracks to copy back to the computer.
+    #[serde(default)]
+    exports: Vec<write::Export>,
     /// Lists the cancelled tracks (one position per line), written by Disc Harbor.
     #[serde(default)]
     cancel_file: Option<PathBuf>,
@@ -164,12 +189,13 @@ fn run(job: Job) -> Outcome {
             "writer {} started: {:?} of {} track(s) on {}{who}",
             env!("CARGO_PKG_VERSION"),
             job.action,
-            job.tracks.len(),
+            job.tracks.len().max(job.positions.len()).max(job.exports.len()).max(job.names.len()),
             job.root.display()
         ));
     }
+    // Copying back only reads the disc, so a read-only disc is fine for it.
     #[cfg(target_os = "linux")]
-    if !matches!(job.action, Action::NeedsFinishing) {
+    if !matches!(job.action, Action::NeedsFinishing | Action::Export) {
         if let Some(o) = make_writable(&job.root) {
             return o;
         }
@@ -178,6 +204,26 @@ fn run(job: Job) -> Outcome {
         Action::NeedsFinishing => Outcome::Answer(write::needs_finishing(&job.root)),
         Action::RenameDisc => plain(write::rename_disc(&job.root, &job.title)),
         Action::RenameTrack => plain(write::rename_track(&job.root, job.pos, &job.title)),
+        Action::RenameMany => plain(write::rename_many(&job.root, job.disc_title.as_deref(), &job.names)),
+        Action::DeleteTracks => plain(write::delete_tracks(&job.root, &job.positions)),
+        Action::MoveTrack => plain(write::move_track(&job.root, job.pos, job.to)),
+        Action::SetGroups => plain(write::set_groups(&job.root, &job.groups)),
+        Action::Export => {
+            let cf = CancelFile { path: job.cancel_file.clone(), last: Default::default(), seen: Default::default() };
+            let mut out = std::io::stdout();
+            let mut last = (usize::MAX, -1.0f32);
+            let mut progress = |i: usize, f: f32| {
+                if i != last.0 || f - last.1 >= 0.01 || f >= 1.0 {
+                    last = (i, f);
+                    let _ = writeln!(out, "progress {i} {f:.3}");
+                    let _ = out.flush();
+                }
+            };
+            match write::export_tracks(&job.root, &job.exports, &mut progress, &|i| cf.is(i)) {
+                Ok(v) => Outcome::Done(v.into_iter().map(|r| r.err()).collect()),
+                Err(e) => Outcome::Failed(e),
+            }
+        }
         Action::Wipe => batch(write::wipe(&job.root)),
         Action::Finish => batch(write::finish_disc(&job.root)),
         Action::Write => {
@@ -185,6 +231,11 @@ fn run(job: Job) -> Outcome {
             let mut out = std::io::stdout();
             let mut last = (usize::MAX, -1.0f32);
             let mut progress = |i: usize, f: f32| {
+                if i == write::FINISHING {
+                    let _ = writeln!(out, "finishing");
+                    let _ = out.flush();
+                    return;
+                }
                 // Only when it has moved on a little, to keep the output short.
                 if i != last.0 || f - last.1 >= 0.01 || f >= 1.0 {
                     last = (i, f);

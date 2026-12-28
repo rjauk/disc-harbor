@@ -57,6 +57,25 @@ pub const NETMD_IDS: &[(u16, u16, &str)] = &[
     (0x04da, 0x23b6, "Panasonic SJ-MR270"),
 ];
 
+/// The MiniDisc recorders on USB right now, in Net MD or Hi-MD mode, by
+/// model (whether or not they can be used yet). Sorted.
+pub fn recorders_on_usb(list: &[UsbEntry]) -> Vec<String> {
+    let mut out: Vec<String> = list
+        .iter()
+        .filter(|e| !e.instance_id.to_uppercase().contains("&MI_"))
+        .filter_map(|e| {
+            let (v, p) = (e.vid?, e.pid?);
+            NETMD_IDS
+                .iter()
+                .find(|(a, b, _)| *a == v && *b == p)
+                .map(|x| x.2.to_string())
+                .or_else(|| crate::himd::HIMD_IDS.iter().find(|(a, b, _)| *a == v && *b == p).map(|x| format!("{} (Hi-MD mode)", x.2)))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 /// A recorder (or a Sony device that might be one) seen on USB.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
@@ -224,8 +243,28 @@ pub fn list_usb() -> Vec<UsbEntry> {
 /// List Net MD recorders, plus driverless devices from MiniDisc brands.
 #[cfg(target_os = "windows")]
 pub fn scan() -> Vec<Seen> {
-    list_usb()
-        .into_iter()
+    seen_in(list_usb())
+}
+
+/// What `scan` gives, the recorders on USB, and a Hi-MD Walkman stuck on the
+/// WinUSB driver (Windows only), from one look at USB.
+pub fn scan_with_recorders() -> (Vec<Seen>, Vec<String>, Option<(String, String)>) {
+    #[cfg(target_os = "windows")]
+    {
+        let all = list_usb();
+        let recs = recorders_on_usb(&all);
+        let wrong = himd_on_winusb(&all);
+        (seen_in(all), recs, wrong)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        (scan(), recorders_on_usb(&list_usb()), None)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn seen_in(list: Vec<UsbEntry>) -> Vec<Seen> {
+    list.into_iter()
         .filter(|e| e.known.is_some() || e.md_candidate())
         .map(|e| Seen {
             name: e.known.map(|s| s.to_string()).unwrap_or_else(|| e.name.clone()),
@@ -291,6 +330,51 @@ pub fn scan() -> Vec<Seen> {
 /// rights (one "Do you want to allow this app..." prompt). Blocks until done.
 #[cfg(target_os = "windows")]
 pub fn install_with_prompt(instance_id: &str) -> Result<(), String> {
+    // A Walkman in Hi-MD mode is a USB drive: WinUSB would stop it showing
+    // up as one. Its driver comes with Windows and needs no setting up.
+    if is_himd_instance(instance_id) {
+        return Err("This is a Hi-MD Walkman in Hi-MD mode: it uses Windows' own USB storage driver, so no driver needs setting up.".into());
+    }
+    run_elevated_helper("--install-winusb", instance_id)
+}
+
+/// Give a Hi-MD Walkman (in Hi-MD mode) its normal USB storage driver back
+/// after WinUSB was put on it: Windows forgets the device and finds it again,
+/// choosing the storage driver. Asks for admin rights. Blocks until done.
+#[cfg(target_os = "windows")]
+pub fn restore_with_prompt(instance_id: &str) -> Result<(), String> {
+    run_elevated_helper("--restore-driver", instance_id)
+}
+
+/// The USB id in a Windows device instance id ("USB\VID_054C&PID_0185\...").
+pub fn ids_of_instance(instance_id: &str) -> Option<(u16, u16)> {
+    let up = instance_id.to_uppercase();
+    Some((hex_after(&up, "VID_")?, hex_after(&up, "PID_")?))
+}
+
+/// The device is a Walkman in Hi-MD mode (by its USB id).
+pub fn is_himd_ids(vid: u16, pid: u16) -> bool {
+    crate::himd::HIMD_IDS.iter().any(|(v, p, _)| *v == vid && *p == pid)
+}
+
+pub fn is_himd_instance(instance_id: &str) -> bool {
+    ids_of_instance(instance_id).is_some_and(|(v, p)| is_himd_ids(v, p))
+}
+
+/// A Walkman in Hi-MD mode that has the WinUSB driver (so it can't show up as
+/// a drive): (model, Windows instance id).
+#[cfg(target_os = "windows")]
+pub fn himd_on_winusb(list: &[UsbEntry]) -> Option<(String, String)> {
+    list.iter().find_map(|e| {
+        let (v, p) = (e.vid?, e.pid?);
+        let model = crate::himd::HIMD_IDS.iter().find(|(a, b, _)| *a == v && *b == p)?.2;
+        e.is_winusb().then(|| (model.to_string(), e.instance_id.clone()))
+    })
+}
+
+/// Run this program again with admin rights (Windows asks) for one job.
+#[cfg(target_os = "windows")]
+fn run_elevated_helper(flag: &str, instance_id: &str) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
@@ -302,7 +386,7 @@ pub fn install_with_prompt(instance_id: &str) -> Result<(), String> {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let result_file = std::env::temp_dir().join(format!("disc-harbor-driver-{stamp}.txt"));
-    let params = format!("--install-winusb \"{}\" \"{}\"", instance_id, result_file.display());
+    let params = format!("{flag} \"{}\" \"{}\"", instance_id, result_file.display());
 
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
     let verb = wide("runas".as_ref());
@@ -450,10 +534,49 @@ pub fn install_winusb(instance_id: &str) -> Result<bool, String> {
     }
 }
 
-/// Entry point of the elevated helper: `--install-winusb <instance id> <result file>`.
+/// Runs in the elevated helper process: take the device off Windows' list
+/// and look for devices again, so Windows chooses its driver afresh (for a
+/// Hi-MD Walkman: the USB storage driver, as WinUSB only goes on by hand).
+#[cfg(target_os = "windows")]
+pub fn restore_driver(instance_id: &str) -> Result<bool, String> {
+    if !is_himd_instance(instance_id) {
+        return Err("Only a Hi-MD Walkman's driver can be put back this way.".into());
+    }
+    let pnputil = |args: &[&str]| -> Result<String, String> {
+        let mut cmd = std::process::Command::new("pnputil");
+        cmd.args(args);
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // no console window
+        }
+        let out = cmd.output().map_err(|e| format!("Couldn't run Windows' pnputil: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() { Ok(text) } else { Err(format!("pnputil {}: {text}", args.join(" "))) }
+    };
+    pnputil(&["/remove-device", instance_id])?;
+    pnputil(&["/scan-devices"])?;
+    Ok(false)
+}
+
+/// Entry point of the elevated helper: `--install-winusb <instance id> <result file>`
+/// (or `--restore-driver ...`).
 #[cfg(target_os = "windows")]
 pub fn helper_main(instance_id: &str, result_file: &str) -> i32 {
-    match install_winusb(instance_id) {
+    if is_himd_instance(instance_id) {
+        let _ = std::fs::write(result_file, "A Hi-MD Walkman in Hi-MD mode needs no driver setting up.");
+        return 1;
+    }
+    helper_finish(install_winusb(instance_id), result_file)
+}
+
+#[cfg(target_os = "windows")]
+pub fn restore_main(instance_id: &str, result_file: &str) -> i32 {
+    helper_finish(restore_driver(instance_id), result_file)
+}
+
+#[cfg(target_os = "windows")]
+fn helper_finish(r: Result<bool, String>, result_file: &str) -> i32 {
+    match r {
         Ok(reboot) => {
             let _ = std::fs::write(result_file, if reboot { "reboot" } else { "ok" });
             0

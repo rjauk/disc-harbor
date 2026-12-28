@@ -69,7 +69,16 @@ const FEATURES: &[(&str, &str, &str)] = &[
     ),
     ("Manage the disc", "Rename the disc and tracks, delete, move, group and erase. Play, pause, stop, skip and eject.", "Managing-the-disc"),
     ("Name a disc from its album", "Type the album and Disc Harbor finds the track names on MusicBrainz.", "Name-from-album"),
-    ("Copy tracks back to the computer", "Sony MZ-RH1 only: other recorders block this.", "Managing-the-disc"),
+    (
+        "Copy tracks back to the computer",
+        "From any Hi-MD disc, and from a Net MD disc on the Sony MZ-RH1 (other recorders block this in Net MD mode).",
+        "Managing-the-disc",
+    ),
+    (
+        "Hi-MD discs",
+        "Send, rename, move, group, delete and erase on a Hi-MD Walkman in Hi-MD mode, with the same buttons as Net MD.",
+        "Hi-MD-discs",
+    ),
     ("My Music", "Browse by artist, album, cover art or as one list, and listen before you send.", "My-Music"),
     ("Network folders", "Music on a NAS, added by its address (Windows and Linux).", "My-Music"),
     (
@@ -259,7 +268,7 @@ fn help_features(ui: &mut egui::Ui) {
     heading(ui, "Not supported", false);
     for s in [
         "Writing PCM and ATRAC to Hi-MD discs on macOS (Windows and Linux only for now; \"MP3 as is\" works on a Mac too).",
-        "Copying protected tracks off Hi-MD discs.",
+        "Copying back Hi-MD tracks that the original software put on the disc with its own protection.",
         "Old protected music libraries (OpenMG) from the original software.",
     ] {
         numbered(ui, "•", s);
@@ -269,6 +278,7 @@ fn help_features(ui: &mut egui::Ui) {
 fn help_himd(ui: &mut egui::Ui) {
     heading(ui, "Hi-MD discs", true);
     para(ui, "A Hi-MD recorder with a Hi-MD disc (or a disc formatted as Hi-MD) shows up on the computer as a drive, and gets its own tab here. Disc Harbor writes PCM, ATRAC3plus, LP2 and LP4 tracks straight onto it, and MP3 files exactly as they are (\"MP3 as is\": nothing is converted or lost, and Windows doesn't ask for an administrator).");
+    para(ui, "The tracks on a Hi-MD disc can be renamed, moved, grouped and deleted with the same buttons as on a Net MD disc, and Save to PC copies them back to the computer (PCM as WAV, LP2/LP4 as ATRAC3 WAV, Hi-SP/Hi-LP as OMA, MP3 as it was). These edits only change the disc's track list, so Windows doesn't ask for permission.");
     para(ui, "Only newer Hi-MD recorders (from about 2005, such as the MZ-RH10, MZ-NH1 and MZ-RH1) play MP3; older ones like the MZ-NH700 list MP3 tracks but can't play them.");
     heading(ui, "How it talks to the recorder", false);
     para(ui, "Web MiniDisc Pro talks about \"restricted\" and \"unrestricted\" Hi-MD modes. Disc Harbor uses neither: it uses full Hi-MD access without exploits, the same approach as ElectronWMD. The recorder stays a normal Windows drive, and Sony's sign-in for the disc goes through Windows' own disc commands. Writing is not limited the way restricted mode is, and there is no firmware trick to load, no Zadig and no special \"HiMD\" USB device (VID 5341).");

@@ -128,9 +128,9 @@ mod imp {
                 last_veto = veto;
             }
             Err(if last_veto != 0 {
-                "Windows says the recorder is still in use: close any window or program showing its files (such as File Explorer) and press Disconnect again".into()
+                "Windows says the recorder is still in use: close any window or program showing its files (such as File Explorer) and press Disconnect again.".into()
             } else {
-                "Windows couldn't stop the recorder. Try \"Safely remove\" in Windows instead".into()
+                "Windows couldn't stop the recorder. Try \"Safely remove\" in Windows instead.".into()
             })
         }
     }
