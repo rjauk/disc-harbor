@@ -1,6 +1,6 @@
 [package]
 name = "disc-harbor-himd"
-version = "0.1.13"
+version = "0.1.14"
 # Ported from himd-js (GPL-2.0-only), so this program is GPL-2.0-only too.
 # It is a separate program from Disc Harbor (GPL-3.0-or-later), which runs it
 # and talks to it only through job and result files. See ../LICENSES.md.
@@ -24,6 +24,12 @@ serde_json = "1"
 # Linux: the kernel's SG_IO call for the recorder's commands (MIT licence).
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+# macOS: libc, and nusb (MIT or Apache-2.0, used under MIT) for talking to the
+# recorder over USB while it's taken over for its commands (src/mac.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+nusb = "=0.1.14"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [

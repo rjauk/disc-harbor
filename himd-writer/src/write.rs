@@ -669,33 +669,43 @@ struct Session {
 
 impl Session {
     fn start(drive: &Drive, disc: &Disc) -> Result<Session, ScsiError> {
-        let main = crypto::main_key();
-        let host_nonce = crypto::random8();
-        let host_leaf = [0x02, 0x80, 0, 0, 0, 0, 0, 0];
-        drive.write_host_leaf_id(&host_leaf, &host_nonce)?;
-        let (s2, device_nonce) = drive.auth_stage2()?;
-        let expect = crypto::retail_mac(&[&s2.disc_id[..], &host_nonce, &device_nonce].concat(), &main);
-        if expect != s2.mac {
-            return Err(ScsiError::Other("The recorder's handshake reply didn't check out".into()));
-        }
-        let host_mac = crypto::retail_mac(&[&s2.disc_id[..], &device_nonce, &host_nonce].concat(), &main);
-        drive.auth_stage3(&host_mac)?;
-        let icv = drive.read_icv()?;
-        let mut header = icv.header;
-        header[1] = 0x20;
-        let generation = be32(&header, 4).wrapping_add(1);
-        header[4..8].copy_from_slice(&generation.to_be_bytes());
-        let session_key = crypto::retail_mac(&[&s2.disc_id[..], &s2.mac, &host_mac].concat(), &main);
-
+        // The MAC list is read before the handshake: on a Mac the disc can't
+        // be read while the recorder takes its commands.
+        drive.use_files().map_err(ScsiError::Other)?;
         let mut f = std::fs::File::open(disc.path("MCLIST")).map_err(|e| ScsiError::Other(format!("Couldn't open the disc's MAC list: {e}")))?;
         let mut ml = Vec::new();
         f.read_to_end(&mut ml).map_err(|e| ScsiError::Other(format!("Couldn't read the disc's MAC list: {e}")))?;
+        drop(f);
         if ml.len() < 0x70 + MACS_SIZE {
             return Err(ScsiError::Other("The disc's MAC list is too short".into()));
         }
         if ml[0x38..0x3c] != [0, 1, 0, 0x12] {
             return Err(ScsiError::Other("This disc was signed with a key set Disc Harbor doesn't know".into()));
         }
+        let main = crypto::main_key();
+        // Asked again here while the recorder is busy, so the MAC list isn't
+        // read again each time (on a Mac that would mean handing the
+        // recorder back to macOS and taking it over again).
+        let shake = || -> Result<_, ScsiError> {
+            let host_nonce = crypto::random8();
+            let host_leaf = [0x02, 0x80, 0, 0, 0, 0, 0, 0];
+            drive.write_host_leaf_id(&host_leaf, &host_nonce)?;
+            let (s2, device_nonce) = drive.auth_stage2()?;
+            let expect = crypto::retail_mac(&[&s2.disc_id[..], &host_nonce, &device_nonce].concat(), &main);
+            if expect != s2.mac {
+                return Err(ScsiError::Other("The recorder's handshake reply didn't check out".into()));
+            }
+            let host_mac = crypto::retail_mac(&[&s2.disc_id[..], &device_nonce, &host_nonce].concat(), &main);
+            drive.auth_stage3(&host_mac)?;
+            Ok((s2, host_mac, drive.read_icv()?))
+        };
+        let (s2, host_mac, icv) = when_ready("handshake", shake)?;
+        let mut header = icv.header;
+        header[1] = 0x20;
+        let generation = be32(&header, 4).wrapping_add(1);
+        header[4..8].copy_from_slice(&generation.to_be_bytes());
+        let session_key = crypto::retail_mac(&[&s2.disc_id[..], &s2.mac, &host_mac].concat(), &main);
+        drive.note_handshake();
         Ok(Session {
             disc_id: s2.disc_id,
             session_key,
@@ -745,7 +755,23 @@ impl Session {
             let mac = crypto::icv_mac(&[&s.icv_header[..], &icv].concat(), &s.session_key);
             drive.write_icv(&s.icv_header, &icv, &mac)
         };
-        match when_ready("signing", || send(self)) {
+        // On a Mac the recorder has been given back to macOS for the file
+        // work since the handshake, which ends its session: shake hands again.
+        let renewed;
+        let first = if drive.handshake_valid() {
+            self
+        } else {
+            log("  shaking hands with the recorder again to sign (it was handed back to the computer for the file work)");
+            renewed = when_ready("handshake", || Session::start(drive, disc))?;
+            if renewed.generation != self.generation {
+                return Err(ScsiError::Other(format!(
+                    "The recorder now expects generation {} instead of {}",
+                    renewed.generation, self.generation
+                )));
+            }
+            &renewed
+        };
+        match when_ready("signing", || send(first)) {
             Ok(()) => Ok(()),
             Err(e @ (ScsiError::NeedsAdmin | ScsiError::Busy(_))) => Err(e),
             Err(e) => {
@@ -997,6 +1023,7 @@ pub fn finish_disc(root: &Path) -> Result<(), BatchError> {
             return Err(BatchError::Failed(e.to_string()));
         }
     };
+    drive.use_files().map_err(BatchError::Failed)?;
     log_start("finish", root, &disc, &session);
     let snap = Snapshot::take(&disc, "finish").map_err(BatchError::Failed)?;
     finish_or_undo(&drive, &mut disc, &session, &snap).map_err(BatchError::Failed)
@@ -1010,9 +1037,16 @@ fn finish_or_undo(drive: &Drive, disc: &mut Disc, session: &Session, snap: &Snap
         log(&format!("  saved the track list ({:.1} s)", t.elapsed().as_secs_f32()));
         session.finish(drive, disc)
     });
+    // What follows uses the disc's files (on a Mac, the recorder goes back to macOS).
+    let hand_back = || {
+        if let Err(e) = drive.use_files() {
+            log(&format!("  {e}"));
+        }
+    };
     let (e, undo) = match r {
         Ok(()) => {
             log(&format!("  signed: generation {} written to the recorder; files are now {:02X}", session.generation, disc.datanum));
+            hand_back();
             mark_unfinished(disc, false);
             return Ok(());
         }
@@ -1026,6 +1060,7 @@ fn finish_or_undo(drive: &Drive, disc: &mut Disc, session: &Session, snap: &Snap
             match when_ready("checking the signature", || drive.read_icv()) {
                 Ok(icv) if be32(&icv.header, 4) == session.generation => {
                     log("  the recorder has the new signature after all; keeping the new files");
+                    hand_back();
                     mark_unfinished(disc, false);
                     return Ok(());
                 }
@@ -1040,6 +1075,7 @@ fn finish_or_undo(drive: &Drive, disc: &mut Disc, session: &Session, snap: &Snap
             }
         }
     };
+    hand_back();
     let saved = snap.backup.as_ref().map(|b| format!(" A copy of the disc's track list is in {}.", b.display())).unwrap_or_default();
     if !undo {
         mark_unfinished(disc, true);
@@ -1425,6 +1461,11 @@ pub fn write_batch(root: &Path, tracks: &[Prepared], progress: &mut dyn FnMut(us
             return Err(BatchError::Failed(e.to_string()));
         }
     };
+    // The tracks go into the disc's files (on a Mac, the recorder goes back to macOS first).
+    if let Err(e) = drive.use_files() {
+        log(&format!("write on {}: {e}", root.display()));
+        return Err(BatchError::Failed(e));
+    }
     log_start(&format!("write of {} track(s)", tracks.len()), root, &disc, &session);
     let snap = Snapshot::take(&disc, "write").map_err(|e| {
         log(&format!("  stopped: {e}"));
@@ -1900,6 +1941,7 @@ pub fn wipe(root: &Path) -> Result<(), BatchError> {
             return Err(BatchError::Failed(e.to_string()));
         }
     };
+    drive.use_files().map_err(BatchError::Failed)?;
     log_start("erase", root, &disc, &session);
     let snap = Snapshot::take(&disc, "erase").map_err(BatchError::Failed)?;
     disc.index.wipe();

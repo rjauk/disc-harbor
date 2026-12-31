@@ -111,8 +111,9 @@ Recording one app's sound, the USB driver set-up and installing from
 inside the app are Windows-only. Ripping CDs (Linux: /dev/sr0, which
 desktop users may read), writing to Hi-MD discs, **Update now** and
 connecting to network folders by address work on Windows and Linux (on a
-Mac, Hi-MD writing is only "MP3 as is" and a share is connected in Finder
-first). On Linux, recording goes through the desktop's sound server
+Mac a share is connected in Finder first; Hi-MD writing works there too,
+with the writer unmounting the disc and taking the recorder over from
+macOS for its commands, see himd-writer/src/mac.rs). On Linux, recording goes through the desktop's sound server
 (PipeWire or PulseAudio) with `pactl` and `parec` from `pulseaudio-utils`,
 and network folders are connected with GVFS (`gio`, as the file manager
 does). Everything else is the same everywhere.

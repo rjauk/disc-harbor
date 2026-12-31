@@ -1,6 +1,8 @@
 //! Talking to a Hi-MD recorder's drive with Sony's own disc commands. The
 //! drive stays mounted: on Windows they go through Windows' SCSI pass-through,
 //! on Linux through the kernel's SG_IO call on the recorder's disk device.
+//! (macOS has neither, so there the recorder is taken over for the commands:
+//! see mac.rs.)
 //!
 //! The command layout is ported from the open-source himd-js library
 //! (GPL-2.0), which follows the linux-minidisc project's notes.
@@ -263,7 +265,42 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+/// macOS: the disc is unmounted and the recorder taken over from macOS for
+/// the commands, and given back for the file work (see mac.rs).
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+
+    pub struct Drive(crate::mac::Drive);
+
+    impl Drive {
+        pub fn open(root: &std::path::Path) -> Result<Drive, ScsiError> {
+            crate::mac::Drive::open(root).map(Drive)
+        }
+        pub fn flush(&self) {
+            self.0.flush()
+        }
+        pub(super) fn command(&self, cdb: &[u8; 16], data_in: bool, len: usize, out: &[u8]) -> Result<Vec<u8>, ScsiError> {
+            let (status, sense, data) = self.0.command(cdb, data_in, len, out)?;
+            judge(Reply { status, sense, data })
+        }
+        /// The next steps use the disc's files: give the recorder back to
+        /// macOS and wait for the disc to be mounted again.
+        pub fn use_files(&self) -> Result<(), String> {
+            self.0.use_files()
+        }
+        pub fn note_handshake(&self) {
+            self.0.note_handshake()
+        }
+        /// Is the last handshake's session still open (the recorder hasn't
+        /// been given back to macOS since)?
+        pub fn handshake_valid(&self) -> bool {
+            self.0.handshake_valid()
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 mod imp {
     use super::*;
 
@@ -271,7 +308,7 @@ mod imp {
 
     impl Drive {
         pub fn open(_root: &std::path::Path) -> Result<Drive, ScsiError> {
-            Err(ScsiError::Other("Writing this format to Hi-MD discs needs Windows or Linux for now".into()))
+            Err(ScsiError::Other("Writing this format to Hi-MD discs needs Windows, Linux or macOS".into()))
         }
         pub fn flush(&self) {}
         pub(super) fn command(&self, _: &[u8; 16], _: bool, _: usize, _: &[u8]) -> Result<Vec<u8>, ScsiError> {
@@ -281,6 +318,19 @@ mod imp {
 }
 
 pub use imp::Drive;
+
+/// Elsewhere the commands go to the mounted disc, so its files can always be
+/// used and a handshake stays good: nothing to do.
+#[cfg(not(target_os = "macos"))]
+impl Drive {
+    pub fn use_files(&self) -> Result<(), String> {
+        Ok(())
+    }
+    pub fn note_handshake(&self) {}
+    pub fn handshake_valid(&self) -> bool {
+        true
+    }
+}
 
 /// Sony's disc commands, the same everywhere.
 impl Drive {

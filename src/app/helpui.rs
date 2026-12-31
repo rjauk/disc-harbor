@@ -267,7 +267,6 @@ fn help_features(ui: &mut egui::Ui) {
 
     heading(ui, "Not supported", false);
     for s in [
-        "Writing PCM and ATRAC to Hi-MD discs on macOS (Windows and Linux only for now; \"MP3 as is\" works on a Mac too).",
         "Copying back Hi-MD tracks that the original software put on the disc with its own protection.",
         "Old protected music libraries (OpenMG) from the original software.",
     ] {
@@ -283,6 +282,7 @@ fn help_himd(ui: &mut egui::Ui) {
     heading(ui, "How it talks to the recorder", false);
     para(ui, "Web MiniDisc Pro talks about \"restricted\" and \"unrestricted\" Hi-MD modes. Disc Harbor uses neither: it uses full Hi-MD access without exploits, the same approach as ElectronWMD. The recorder stays a normal Windows drive, and Sony's sign-in for the disc goes through Windows' own disc commands. Writing is not limited the way restricted mode is, and there is no firmware trick to load, no Zadig and no special \"HiMD\" USB device (VID 5341).");
     para(ui, "Windows asks once for permission (admin) when a batch is written; Linux asks for your password when it has opened the disc read-only.");
+    para(ui, "macOS has no way to send a USB disc these commands while it's mounted, so on a Mac the writer (after asking for an administrator's password) unmounts the disc for a few seconds, talks to the recorder directly, then gives it back to macOS, which mounts it again. It does that twice per batch: once to sign in before writing and once to sign the disc afterwards. The tracks themselves are written by macOS onto the mounted disc as usual.");
     heading(ui, "Safety", false);
     para(ui, "Before each change, a copy of the disc's track list is kept on this computer. If the recorder can't be asked to sign the change, the disc is put back the way it was. Every Hi-MD write and erase is noted in a log, which helps work out any problem.");
     if let Some(dir) = crate::himd_write::safety_dir() {

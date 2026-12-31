@@ -25,9 +25,11 @@ What works on a Mac
 -------------------
 Everything (including ripping CDs) except the Windows-only parts: recording
 another app's sound (record from a line-in or USB deck instead), the USB driver
-set-up (not needed on a Mac) and writing PCM or ATRAC to Hi-MD discs
-(viewing them, and writing MP3 files as they are, works when the disc
-shows up as a drive).
+set-up (not needed on a Mac). Writing PCM and ATRAC to Hi-MD discs works
+too: macOS asks for an administrator's password for it, and the disc
+disappears from Finder for a few seconds at the start and end of each
+batch while Disc Harbor talks to the recorder directly. "MP3 as is"
+needs no password.
 
 Updates
 -------

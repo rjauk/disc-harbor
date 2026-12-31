@@ -103,9 +103,9 @@ impl HimdMode {
     /// Can this format be written on this computer? MP3s only need the
     /// disc's files (they aren't signed), so they work everywhere; the
     /// others need the recorder's signing commands, which Disc Harbor sends
-    /// on Windows and Linux.
+    /// on Windows, Linux and macOS.
     pub fn writable_here(self) -> bool {
-        self == HimdMode::Mp3 || cfg!(any(target_os = "windows", target_os = "linux"))
+        self == HimdMode::Mp3 || cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos"))
     }
     /// The format to start with: PCM where it can be written, otherwise MP3.
     pub fn first_choice() -> HimdMode {
@@ -563,6 +563,163 @@ fn run_elevated(job: Job, progress: &mut dyn FnMut(usize, f32), cancelled: &dyn 
     run_at(&helper, Some("pkexec"), job, progress, cancelled)
 }
 
+/// Run the writer as root on a Mac: macOS asks for an administrator's
+/// password (osascript's "with administrator privileges"). Its progress lines
+/// and notes go to two files, read here as they grow; cancelled tracks are
+/// passed on through the cancel file.
+#[cfg(target_os = "macos")]
+fn run_elevated(mut job: Job, progress: &mut dyn FnMut(usize, f32), cancelled: &dyn Fn(usize) -> bool) -> Result<Outcome, String> {
+    use std::io::{Read, Seek};
+    let helper = helper_path().ok_or(MISSING)?;
+    let files = Files::new();
+    job.cancel_file = Some(files.cancel.clone());
+    std::fs::write(&files.job, serde_json::to_vec(&job).unwrap_or_default()).map_err(|e| format!("Couldn't write a temporary file: {e}"))?;
+    let out_file = files.job.with_extension("out.txt");
+    let err_file = files.job.with_extension("err.txt");
+    let _ = std::fs::write(&out_file, b"");
+    let _ = std::fs::write(&err_file, b"");
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', r"'\''"));
+    let shell = format!(
+        "DH_HIMD_FOR={uid}:{gid} {} {} {} >>{} 2>>{}",
+        q(&helper),
+        q(&files.job),
+        q(&files.result),
+        q(&out_file),
+        q(&err_file)
+    );
+    let apple = |s: &str| s.replace('\\', r"\\").replace('"', "\\\"");
+    let script = format!(
+        "with timeout of 86400 seconds\ndo shell script \"{}\" with administrator privileges with prompt \"{}\"\nend timeout",
+        apple(&shell),
+        apple("Disc Harbor needs an administrator's password to send the Hi-MD recorder its disc commands (macOS only lets the administrator talk to a USB disc directly).")
+    );
+    let count = job.tracks.len().max(job.exports.len());
+    activity::info(
+        LOG,
+        format!("Starting the Hi-MD writer as administrator (macOS asks for a password): {:?} ({count} track(s)) on {}", job.action, job.root.display()),
+    );
+    let timer = activity::Timer::start();
+    let mut child = std::process::Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(&script)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Couldn't ask for the administrator's password (osascript: {e})"))?;
+    // osascript's own complaints (a cancelled prompt says -128).
+    let osa_err = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = e.read_to_string(&mut s);
+            s
+        })
+    });
+    // Read whatever a file has gained since last time, as whole lines.
+    let tail = |path: &Path, at: &mut u64, rest: &mut String| -> Vec<String> {
+        let Ok(mut f) = std::fs::File::open(path) else { return Vec::new() };
+        if f.seek(std::io::SeekFrom::Start(*at)).is_err() {
+            return Vec::new();
+        }
+        let mut buf = Vec::new();
+        let _ = f.read_to_end(&mut buf);
+        *at += buf.len() as u64;
+        rest.push_str(&String::from_utf8_lossy(&buf));
+        let mut lines = Vec::new();
+        while let Some(i) = rest.find('\n') {
+            lines.push(rest[..i].to_string());
+            rest.drain(..=i);
+        }
+        lines
+    };
+    let (mut out_at, mut err_at) = (0u64, 0u64);
+    let (mut out_rest, mut err_rest) = (String::new(), String::new());
+    let mut told = 0usize;
+    let mut heard = false;
+    let mut last_logged: Option<(usize, u32)> = None;
+    let mut handle = |line: String, heard: &mut bool, progress: &mut dyn FnMut(usize, f32)| {
+        let mut parts = line.split_whitespace();
+        match parts.next() {
+            Some("progress") => {
+                if let (Some(Ok(i)), Some(Ok(f))) = (parts.next().map(str::parse::<usize>), parts.next().map(str::parse::<f32>)) {
+                    if !*heard {
+                        activity::info(LOG, format!("The writer started writing ({} after it was started)", timer.took()));
+                    }
+                    *heard = true;
+                    let tenth = (f * 10.0) as u32;
+                    if last_logged != Some((i, tenth)) {
+                        last_logged = Some((i, tenth));
+                        activity::debug(LOG, format!("Track {}: {:.0}%", i + 1, f * 100.0));
+                    }
+                    progress(i, f);
+                }
+            }
+            Some("finishing") => {
+                activity::info(LOG, format!("Every track is written; finishing the disc ({} after the writer was started)", timer.took().trim_start_matches("took ")));
+                progress(FINISHING, 0.0);
+            }
+            _ if !line.trim().is_empty() => activity::debug("Hi-MD writer", line),
+            _ => {}
+        }
+    };
+    let status = loop {
+        files.note_cancelled(count, cancelled, &mut told);
+        for line in tail(&out_file, &mut out_at, &mut out_rest) {
+            handle(line, &mut heard, progress);
+        }
+        for line in tail(&err_file, &mut err_at, &mut err_rest) {
+            if !line.trim().is_empty() {
+                activity::info("Hi-MD writer", line);
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(250)),
+            Err(e) => break Err(e),
+        }
+    };
+    // The last lines written before it ended.
+    for line in tail(&out_file, &mut out_at, &mut out_rest).into_iter().chain((!out_rest.is_empty()).then(|| std::mem::take(&mut out_rest))) {
+        handle(line, &mut heard, progress);
+    }
+    for line in tail(&err_file, &mut err_at, &mut err_rest).into_iter().chain((!err_rest.is_empty()).then(|| std::mem::take(&mut err_rest))) {
+        activity::info("Hi-MD writer", line);
+    }
+    let _ = std::fs::remove_file(&out_file);
+    let _ = std::fs::remove_file(&err_file);
+    let osa = osa_err.and_then(|t| t.join().ok()).unwrap_or_default();
+    let code = status.as_ref().map(|s| s.to_string()).unwrap_or_else(|e| e.to_string());
+    activity::info(LOG, format!("The Hi-MD writer finished ({code}, {})", timer.took()));
+    if !files.result.exists() {
+        if osa.contains("-128") {
+            activity::warn(LOG, "The password wasn't given, so nothing was written");
+            return Err("Writing to the Hi-MD disc was cancelled (macOS asked for an administrator's password and it wasn't given).".into());
+        }
+        if !osa.trim().is_empty() {
+            activity::error(LOG, format!("Asking for the password failed: {}", osa.trim()));
+            return Err(format!("The Hi-MD writer couldn't be started as administrator ({}).", osa.trim()));
+        }
+    }
+    let r = files.outcome();
+    match &r {
+        Ok(Outcome::Done(v)) => {
+            let done_word = if matches!(job.action, Action::Export) { "copied to the computer" } else { "written" };
+            for (i, t) in v.iter().enumerate() {
+                match t {
+                    None => activity::info(LOG, format!("Track {}: {done_word}", i + 1)),
+                    Some(e) if e == crate::device::CANCELLED => activity::info(LOG, format!("Track {}: cancelled", i + 1)),
+                    Some(e) => activity::error(LOG, format!("Track {}: {e}", i + 1)),
+                }
+            }
+        }
+        Ok(Outcome::Answer(a)) => activity::debug(LOG, format!("The writer answered {a}")),
+        Ok(Outcome::NeedsAdmin) => activity::info(LOG, "The writer still needs more rights to talk to the recorder"),
+        Ok(Outcome::Failed(e)) | Err(e) => activity::error(LOG, format!("The writer failed: {e}")),
+    }
+    r
+}
+
 /// What the person sees while the system asks for permission.
 pub const ASKS: &str = if cfg!(target_os = "windows") { "Windows asks for permission" } else { "the computer asks for your password" };
 
@@ -639,7 +796,7 @@ fn as_batch(r: Result<Outcome, String>) -> Result<Vec<Option<String>>, BatchErro
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 fn as_plain(r: Result<Outcome, String>) -> Result<Vec<Option<String>>, String> {
     match as_batch(r) {
         Ok(v) => Ok(v),
@@ -656,7 +813,7 @@ const REFUSED: &str = if cfg!(target_os = "windows") {
 
 /// Run a job; if the system wants more rights for it, ask (Windows, Linux).
 fn run_asking(job: Job, progress: &mut dyn FnMut(usize, f32)) -> Result<Vec<Option<String>>, String> {
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     {
         let again = job.clone();
         match as_batch(run(job, progress, &|_| false)) {
@@ -665,7 +822,7 @@ fn run_asking(job: Job, progress: &mut dyn FnMut(usize, f32)) -> Result<Vec<Opti
             Ok(v) => Ok(v),
         }
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     match as_batch(run(job, progress, &|_| false)) {
         Err(BatchError::NeedsAdmin) => Err(REFUSED.into()),
         Err(BatchError::Failed(e)) => Err(e),
@@ -682,7 +839,7 @@ pub fn write_batch(root: &Path, tracks: &[Prepared], progress: &mut dyn FnMut(us
 
 /// The same, with more rights (Windows asks for permission, Linux for the
 /// person's password).
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub fn write_batch_elevated(root: &Path, tracks: &[Prepared], progress: &mut dyn FnMut(usize, f32), cancelled: &dyn Fn(usize) -> bool) -> Result<Vec<Result<(), String>>, String> {
     let job = Job { tracks, ..Job::new(Action::Write, root) };
     as_plain(run_elevated(job, progress, cancelled)).map(track_results)
@@ -693,7 +850,7 @@ pub fn wipe(root: &Path) -> Result<(), BatchError> {
     as_batch(run(Job::new(Action::Wipe, root), &mut |_, _| {}, &|_| false)).map(|_| ())
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub fn wipe_elevated(root: &Path) -> Result<(), String> {
     as_plain(run_elevated(Job::new(Action::Wipe, root), &mut |_, _| {}, &|_| false)).map(|_| ())
 }
@@ -703,21 +860,21 @@ pub fn finish_disc(root: &Path) -> Result<(), BatchError> {
     as_batch(run(Job::new(Action::Finish, root), &mut |_, _| {}, &|_| false)).map(|_| ())
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub fn finish_disc_elevated(root: &Path) -> Result<(), String> {
     as_plain(run_elevated(Job::new(Action::Finish, root), &mut |_, _| {}, &|_| false)).map(|_| ())
 }
 
 /// The more-rights versions aren't available on this system.
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub fn write_batch_elevated(_: &Path, _: &[Prepared], _: &mut dyn FnMut(usize, f32), _: &dyn Fn(usize) -> bool) -> Result<Vec<Result<(), String>>, String> {
     Err(REFUSED.into())
 }
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub fn wipe_elevated(_: &Path) -> Result<(), String> {
     Err(REFUSED.into())
 }
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub fn finish_disc_elevated(_: &Path) -> Result<(), String> {
     Err(REFUSED.into())
 }

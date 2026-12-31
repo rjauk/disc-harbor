@@ -23,7 +23,9 @@ It's built with these libraries, all of which may be used under the MIT
 licence: des, cipher, crypto-common, inout, generic-array, typenum, getrandom,
 cfg-if, libc, wasi, serde, serde_core, serde_json, itoa, memchr, zmij,
 windows-sys and windows-targets (plus serde_derive, proc-macro2, quote, syn and
-unicode-ident while building). Their licence texts are in
+unicode-ident while building); and on a Mac also nusb, io-kit-sys,
+core-foundation, core-foundation-sys, mach2, atomic-waker, futures-core, log,
+once_cell and slab, for talking to the recorder over USB. Their licence texts are in
 THIRD-PARTY-LICENSES.txt, next to this file in the downloads.
 
 This program comes with NO WARRANTY, to the extent permitted by law.

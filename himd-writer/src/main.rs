@@ -15,6 +15,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod crypto;
+#[cfg(target_os = "macos")]
+mod mac;
 mod mounts;
 mod mp3;
 mod scsi;
@@ -181,9 +183,9 @@ fn run(job: Job) -> Outcome {
     }
     // Every job is noted, so the log shows how far the writer got.
     if !matches!(job.action, Action::NeedsFinishing) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let who = if unsafe { libc::geteuid() } == 0 { ", as root" } else { "" };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let who = "";
         write::log(&format!(
             "writer {} started: {:?} of {} track(s) on {}{who}",
@@ -258,12 +260,19 @@ fn main() {
         println!("disc-harbor-himd {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    // macOS: the helper that takes the recorder over for its commands (mac.rs).
+    #[cfg(target_os = "macos")]
+    if let [flag, location, disk] = args.as_slice() {
+        if flag == "--mac-link" {
+            std::process::exit(mac::serve_link(location, disk));
+        }
+    }
     let [job_file, result_file] = args.as_slice() else {
         eprintln!("usage: disc-harbor-himd <job.json> <result.json>");
         std::process::exit(2);
     };
     let job = std::fs::read(job_file).ok().and_then(|b| serde_json::from_slice::<Job>(&b).ok());
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let safety = job.as_ref().and_then(|j| j.safety_dir.clone());
     #[cfg(target_os = "linux")]
     let root = job.as_ref().map(|j| j.root.clone());
@@ -287,6 +296,11 @@ fn main() {
     // Started as root for the person (pkexec): hand back the log and backups.
     #[cfg(target_os = "linux")]
     if let (Some(uid), Some(dir)) = (mounts::as_root_for(), safety) {
+        mounts::give_back(&dir, uid);
+    }
+    // Started as root for the person (the Mac's administrator prompt): the same.
+    #[cfg(target_os = "macos")]
+    if let (Some(uid), Some(dir)) = (mac::as_root_for(), safety) {
         mounts::give_back(&dir, uid);
     }
     std::process::exit(if failed { 1 } else { 0 });

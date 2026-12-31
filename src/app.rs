@@ -4341,6 +4341,11 @@ impl App {
                      Disc Harbor's Hi-MD writer encrypts and signs the tracks the way the recorder expects (based on the open-source himd-js library). \
                      Linux may ask for your password the first time, unless you added the USB permission rule when installing (run install.sh again to add it). \
                      Hi-MD writing on Linux is new, so try it first with a disc whose music you have elsewhere."
+                } else if cfg!(target_os = "macos") {
+                    "Select music on the left, pick a format in the middle and press Send: \
+                     Disc Harbor's Hi-MD writer encrypts and signs the tracks the way the recorder expects (based on the open-source himd-js library). \
+                     For PCM and the ATRAC formats macOS asks for an administrator's password, and the disc disappears from Finder for a few seconds at the start and end while the writer talks to the recorder directly. \
+                     \"MP3 as is\" needs no password. Hi-MD writing on a Mac is brand new, so try it first with a disc whose music you have elsewhere."
                 } else {
                     "Disc Harbor can show what's on this disc, rename it and its tracks, and put MP3 files on it as they are (\"MP3 as is\"). \
                      PCM and the ATRAC formats are signed with the recorder's own commands, which Disc Harbor sends on Windows and Linux, so those need one of those for now. \

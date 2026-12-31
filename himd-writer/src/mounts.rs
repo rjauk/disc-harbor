@@ -248,7 +248,7 @@ pub fn as_root_for() -> Option<u32> {
 
 /// Give files the writer made as root (its log, backups) back to the person,
 /// so later runs without root can still use them.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn give_back(dir: &Path, uid: u32) {
     use std::os::unix::fs::MetadataExt;
     let gid = std::fs::metadata(dir.parent().unwrap_or(dir)).map(|m| m.gid()).unwrap_or(uid);

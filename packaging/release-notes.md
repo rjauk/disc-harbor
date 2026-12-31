@@ -1,12 +1,16 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.13
+## What's new in 0.1.14
+
+- **Hi-MD writing on a Mac.** PCM, ATRAC3plus, LP2 and LP4 can now be written to Hi-MD discs on a Mac, and Hi-MD discs erased and finished there, not just "MP3 as is". macOS has no way for a program to send a USB disc the recorder's own sign-in commands while the disc is mounted, so Disc Harbor's Hi-MD writer (after macOS asks for an administrator's password) unmounts the disc for a few seconds, talks to the recorder directly over USB, and gives it back to macOS, which mounts it again. It does that twice per batch, once to sign in before writing and once to sign the disc afterwards. The music itself is written onto the mounted disc by macOS as usual. Every step is noted in the Hi-MD log. This is brand new and hasn't been tried on a real Mac yet: try it first with a disc whose music you have elsewhere.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.14 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
+
+## What was new in 0.1.13
 
 - **LP2 and LP4 on a Mac with nothing to install.** The atracdenc encoder now comes inside the Mac app, for Apple-silicon and Intel Macs, with libsndfile (which it needs to read music) built in. Before, it had to be built and installed separately.
 - **Rip CDs on a Mac.** Ripping now works on a Mac too, with everything it does elsewhere: the drive listed by its maker and model, the track list and CD-Text, the MusicBrainz names and cover, reading every part twice to catch read errors, "Rip and send", and Eject. If the Music app opens when a CD goes in, quit it before ripping.
 - **Update now on a Mac.** From this version on, a Mac can update itself like Windows and Linux: Disc Harbor downloads the new version, checks it, puts it in place of the old one and starts again. It needs the app dragged into Applications (or another folder of yours) first, not run straight from the download. This version itself still has to be downloaded by hand.
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.13 is out (Windows and Linux). On a Mac, download the new `.dmg` this once and drag Disc Harbor onto Applications again; after that, Update now works on a Mac too.
 
 ## What was new in 0.1.12
 
