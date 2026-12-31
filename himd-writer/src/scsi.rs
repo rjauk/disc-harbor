@@ -11,7 +11,9 @@
 #[derive(Debug)]
 pub enum ScsiError {
     /// The system wants admin rights for these commands (Windows), or the
-    /// person's password (Linux, without the permission rule).
+    /// person's password (Linux, without the permission rule). Not on a Mac,
+    /// where the writer asks for the password itself.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     NeedsAdmin,
     /// The recorder is still busy (usually saving music it was just sent);
     /// asking again a little later works.

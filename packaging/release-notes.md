@@ -1,10 +1,14 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.14
+## What's new in 0.1.15
+
+- **Hi-MD writing on a Mac, fixed.** In 0.1.14, writing PCM or ATRAC to a Hi-MD disc on a Mac stopped straight after the password with "Couldn't open the Hi-MD folder: Operation not permitted". macOS's privacy protection for removable discs applies even to the administrator: the writer, started as administrator, no longer had the permission you gave Disc Harbor to use the disc. Now the writer keeps running as you (with Disc Harbor's permission), and only a small USB helper runs as administrator, to take the recorder over for its commands and give it back. It never touches the disc's files. macOS still asks for the password once per batch. The helper's steps are copied into the Hi-MD log.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.15 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
+
+## What was new in 0.1.14
 
 - **Hi-MD writing on a Mac.** PCM, ATRAC3plus, LP2 and LP4 can now be written to Hi-MD discs on a Mac, and Hi-MD discs erased and finished there, not just "MP3 as is". macOS has no way for a program to send a USB disc the recorder's own sign-in commands while the disc is mounted, so Disc Harbor's Hi-MD writer (after macOS asks for an administrator's password) unmounts the disc for a few seconds, talks to the recorder directly over USB, and gives it back to macOS, which mounts it again. It does that twice per batch, once to sign in before writing and once to sign the disc afterwards. The music itself is written onto the mounted disc by macOS as usual. Every step is noted in the Hi-MD log. This is brand new and hasn't been tried on a real Mac yet: try it first with a disc whose music you have elsewhere.
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.14 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
 
 ## What was new in 0.1.13
 

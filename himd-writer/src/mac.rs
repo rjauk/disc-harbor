@@ -4,31 +4,35 @@
 //! macOS has no way for a program to send its own SCSI commands to a USB
 //! disk while macOS's mass-storage driver looks after it, so for the few
 //! moments those commands are needed, a helper copy of this writer
-//! (`disc-harbor-himd --mac-link <USB port> <disk>`, run as root like the
-//! writer itself):
+//! (`disc-harbor-himd --mac-broker <folder>`, started as root through
+//! macOS's password prompt, once per job):
 //!
 //!  1. unmounts the disc (`diskutil unmountDisk`),
 //!  2. has macOS re-enumerate the recorder and keep its own drivers off it
 //!     ("capture", which only root may do),
 //!  3. talks USB mass storage's Bulk-Only Transport to the recorder itself,
-//!     passing on the commands the writer sends it over a pipe, and
-//!  4. gives the recorder back to macOS when the writer closes the pipe (or
-//!     when the helper ends for any other reason: macOS releases a capture
-//!     when its process exits), and macOS mounts the disc again.
+//!     passing on the commands the writer sends it through named pipes, and
+//!  4. gives the recorder back to macOS when the writer asks (or when the
+//!     helper ends for any other reason: macOS releases a capture when its
+//!     process exits), and macOS mounts the disc again.
 //!
-//! All the file work happens in between, on the mounted disc, so macOS's own
-//! filesystem code writes the files, as on Windows and Linux. Each hand-over
-//! ends the recorder's session, so the writer shakes hands again before it
-//! signs (see `Drive::handshake_valid`).
+//! The writer itself keeps running as the person: macOS's privacy rules
+//! keep even root away from a removable disc's files unless the app that
+//! asked was given permission, and the writer has Disc Harbor's. All the
+//! file work happens between the hand-overs, on the mounted disc, so macOS's
+//! own filesystem code writes the files, as on Windows and Linux. Each
+//! hand-over ends the recorder's session, so the writer shakes hands again
+//! before it signs (see `Drive::handshake_valid`).
 //!
 //! Written for Disc Harbor from Apple's IOKit documentation and the USB
 //! Mass Storage Class Bulk-Only Transport specification.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_void, CStr, CString};
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
@@ -375,62 +379,188 @@ fn disk_of(root: &Path) -> Result<Disk, String> {
 // ---------------------------------------------------------------------------
 // The writer's side: the Drive the rest of the writer uses.
 
-/// The helper taking the recorder's commands, while it has the recorder.
-struct Link {
-    child: Child,
-    to: Option<ChildStdin>,
-    from: ChildStdout,
+/// The administrator's USB helper (`--mac-broker`), started (with macOS's
+/// password prompt) the first time a job needs the recorder's commands. It
+/// takes the recorder over and gives it back when asked, and never touches
+/// the disc's files. It talks to the writer through two named pipes in a
+/// private folder, and notes what it does in a log there, which is copied
+/// into the Hi-MD log as it grows.
+struct Broker {
+    to: std::fs::File,
+    from: std::fs::File,
+    dir: PathBuf,
     relay: Option<std::thread::JoinHandle<()>>,
-    number: u32,
+    stop: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
 }
 
-impl Link {
-    /// Close the pipe (the helper then gives the recorder back) and wait for it.
-    fn close(mut self) {
-        drop(self.to.take());
-        let start = Instant::now();
-        let status = loop {
-            match self.child.try_wait() {
-                Ok(Some(s)) => break Some(s),
-                Ok(None) if start.elapsed() < Duration::from_secs(30) => std::thread::sleep(Duration::from_millis(100)),
-                Ok(None) => {
-                    log("  the USB helper didn't finish within 30 s; stopping it (macOS then takes the recorder back itself)");
-                    let _ = self.child.kill();
-                    break self.child.wait().ok();
-                }
-                Err(e) => {
-                    log(&format!("  couldn't wait for the USB helper: {e}"));
-                    break None;
-                }
-            }
+/// What the helper writes in its log as it ends.
+const HELPER_ENDED: &str = "helper finished";
+
+impl Broker {
+    fn start() -> Result<Broker, ScsiError> {
+        use std::os::unix::fs::PermissionsExt;
+        let other = |e: String| {
+            log(&format!("  {e}"));
+            ScsiError::Other(e)
         };
+        let exe = std::env::current_exe().map_err(|e| other(format!("Couldn't find the writer program: {e}")))?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir().join("disc-harbor").join(format!("usb-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| other(format!("Couldn't make a folder for the USB helper: {e}")))?;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        for name in ["to", "from"] {
+            let c = CString::new(dir.join(name).as_os_str().as_encoded_bytes()).unwrap_or_default();
+            if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
+                return Err(other(format!("Couldn't make a pipe for the USB helper: {}", std::io::Error::last_os_error())));
+            }
+        }
+        let log_file = dir.join("helper.log");
+        let _ = std::fs::write(&log_file, b"");
+        let stop = Arc::new(AtomicBool::new(false));
+        let ended = Arc::new(AtomicBool::new(false));
+        let relay = {
+            let (stop, ended, path) = (stop.clone(), ended.clone(), log_file.clone());
+            std::thread::spawn(move || relay_log(&path, &stop, &ended))
+        };
+        let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', r"'\''"));
+        let shell = format!("{} --mac-broker {} </dev/null >/dev/null 2>>{} &", q(&exe), q(&dir), q(&log_file));
+        let apple = |s: &str| s.replace('\\', r"\\").replace('"', "\\\"");
+        let script = format!(
+            "do shell script \"{}\" with administrator privileges with prompt \"{}\"",
+            apple(&shell),
+            apple("Disc Harbor needs an administrator's password to send the Hi-MD recorder its disc commands (macOS only lets the administrator take a USB disc over).")
+        );
+        log("  asking macOS for an administrator's password, for the USB helper");
+        let t = Instant::now();
+        let asked = Command::new("/usr/bin/osascript").arg("-e").arg(&script).stdin(Stdio::null()).output();
+        let mut broker = Broker {
+            to: std::fs::File::open("/dev/null").map_err(|e| other(e.to_string()))?,
+            from: std::fs::File::open("/dev/null").map_err(|e| other(e.to_string()))?,
+            dir,
+            relay: Some(relay),
+            stop,
+            ended,
+        };
+        match asked {
+            Ok(o) if o.status.success() => log(&format!("  the USB helper was started ({:.1} s)", t.elapsed().as_secs_f32())),
+            Ok(o) => {
+                let said = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                broker.finish();
+                if said.contains("-128") {
+                    log("  the password wasn't given");
+                    return Err(ScsiError::Other("Writing this format on a Mac needs an administrator's password, and it wasn't given, so nothing was written".into()));
+                }
+                return Err(other(format!("macOS couldn't start the USB helper as administrator ({said})")));
+            }
+            Err(e) => {
+                broker.finish();
+                return Err(other(format!("Couldn't ask for the administrator's password (osascript: {e})")));
+            }
+        }
+        // Both sides open "to" first, then "from"; give up if the helper never does.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (to_path, from_path) = (broker.dir.join("to"), broker.dir.join("from"));
+        std::thread::spawn(move || {
+            let r = std::fs::OpenOptions::new().write(true).open(&to_path).and_then(|to| Ok((to, std::fs::File::open(&from_path)?)));
+            let _ = tx.send(r);
+        });
+        match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok((to, from))) => {
+                broker.to = to;
+                broker.from = from;
+                Ok(broker)
+            }
+            Ok(Err(e)) => {
+                broker.finish();
+                Err(other(format!("Couldn't reach the USB helper: {e}")))
+            }
+            Err(_) => {
+                broker.finish();
+                Err(other("The USB helper didn't answer within 30 s (the Hi-MD log has its notes)".into()))
+            }
+        }
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.to.write_all(bytes)?;
+        self.to.flush()
+    }
+
+    fn read(&mut self) -> std::io::Result<Message> {
+        read_message(&mut self.from)
+    }
+
+    /// Close the pipes (the helper then gives back anything it holds and
+    /// ends), copy the last of its log, and tidy up.
+    fn finish(mut self) {
+        let null = || std::fs::File::open("/dev/null");
+        if let (Ok(a), Ok(b)) = (null(), null()) {
+            drop(std::mem::replace(&mut self.to, a));
+            drop(std::mem::replace(&mut self.from, b));
+        }
+        let start = Instant::now();
+        while !self.ended.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.stop.store(true, Ordering::SeqCst);
         if let Some(r) = self.relay.take() {
             let _ = r.join();
         }
-        log(&format!(
-            "  link {} closed ({}, {:.1} s)",
-            self.number,
-            status.map(|s| s.to_string()).unwrap_or_else(|| "?".into()),
-            start.elapsed().as_secs_f32()
-        ));
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Copy the helper's log lines into the Hi-MD log as they come.
+fn relay_log(path: &Path, stop: &AtomicBool, ended: &AtomicBool) {
+    let mut at = 0u64;
+    let mut rest = String::new();
+    loop {
+        let last = stop.load(Ordering::SeqCst);
+        if let Ok(mut f) = std::fs::File::open(path) {
+            use std::io::Seek;
+            if f.seek(std::io::SeekFrom::Start(at)).is_ok() {
+                let mut buf = Vec::new();
+                let _ = f.read_to_end(&mut buf);
+                at += buf.len() as u64;
+                rest.push_str(&String::from_utf8_lossy(&buf));
+            }
+        }
+        while let Some(i) = rest.find('\n') {
+            let line: String = rest.drain(..=i).collect();
+            let line = line.trim_end();
+            if line == HELPER_ENDED {
+                ended.store(true, Ordering::SeqCst);
+            }
+            if !line.trim().is_empty() {
+                log(&format!("    usb: {line}"));
+            }
+        }
+        if last {
+            if !rest.trim().is_empty() {
+                log(&format!("    usb: {}", rest.trim()));
+            }
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
 pub struct Drive {
     root: PathBuf,
     disk: RefCell<Disk>,
-    link: RefCell<Option<Link>>,
+    broker: RefCell<Option<Broker>>,
+    /// The link number while the helper has the recorder.
+    linked: Cell<Option<u32>>,
     links: Cell<u32>,
     handshake_link: Cell<Option<u32>>,
 }
 
 impl Drive {
     /// Find the recorder behind the mounted disc. Nothing is taken over yet.
+    /// (The writer runs as the person, so it can use the disc's files with
+    /// the permission they gave Disc Harbor; only the USB helper is root.)
     pub fn open(root: &Path) -> Result<Drive, ScsiError> {
-        if unsafe { libc::geteuid() } != 0 {
-            log("  the recorder's commands need the administrator's password on a Mac");
-            return Err(ScsiError::NeedsAdmin);
-        }
         let disk = disk_of(root).map_err(|e| {
             log(&format!("  couldn't find the recorder: {e}"));
             ScsiError::Other(e)
@@ -449,7 +579,14 @@ impl Drive {
         if disk.vendor != 0x054c && disk.vendor != 0x0411 {
             log("  note: not a Sony (or Buffalo) device; carrying on in case it's a recorder");
         }
-        Ok(Drive { root: root.to_path_buf(), disk: RefCell::new(disk), link: RefCell::new(None), links: Cell::new(0), handshake_link: Cell::new(None) })
+        Ok(Drive {
+            root: root.to_path_buf(),
+            disk: RefCell::new(disk),
+            broker: RefCell::new(None),
+            linked: Cell::new(None),
+            links: Cell::new(0),
+            handshake_link: Cell::new(None),
+        })
     }
 
     /// Make macOS write everything it has cached for the disc (the disc is
@@ -459,7 +596,7 @@ impl Drive {
     }
 
     fn current_link(&self) -> Option<u32> {
-        self.link.borrow().as_ref().map(|l| l.number)
+        self.linked.get()
     }
 
     /// Remember which link the handshake just made was on.
@@ -475,7 +612,7 @@ impl Drive {
 
     /// Take the recorder over from macOS, if that hasn't been done.
     fn connect(&self) -> Result<(), ScsiError> {
-        if self.link.borrow().is_some() {
+        if self.linked.get().is_some() {
             return Ok(());
         }
         // The disc may have a new disk number after the last hand-back.
@@ -487,82 +624,72 @@ impl Drive {
         self.links.set(n);
         log(&format!("  link {n}: taking the recorder over from macOS for its disc commands ({}, USB port {:#010x})", disk.whole, disk.location));
         self.flush();
-        let exe = std::env::current_exe().map_err(|e| ScsiError::Other(format!("Couldn't find the writer program: {e}")))?;
+        if self.broker.borrow().is_none() {
+            let b = Broker::start()?;
+            *self.broker.borrow_mut() = Some(b);
+        }
         let t = Instant::now();
-        let mut child = Command::new(exe)
-            .arg("--mac-link")
-            .arg(format!("{:#x}", disk.location))
-            .arg(&disk.whole)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| ScsiError::Other(format!("Couldn't start the USB helper: {e}")))?;
-        let relay = child.stderr.take().map(|err| {
-            std::thread::spawn(move || {
-                for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
-                    if !line.trim().is_empty() {
-                        log(&format!("    usb: {line}"));
-                    }
-                }
-            })
-        });
-        let to = child.stdin.take();
-        let Some(from) = child.stdout.take() else {
-            let _ = child.kill();
-            return Err(ScsiError::Other("Couldn't talk to the USB helper".into()));
+        let mut req = vec![b'L'];
+        req.extend_from_slice(&disk.location.to_le_bytes());
+        req.extend_from_slice(&(disk.whole.len() as u32).to_le_bytes());
+        req.extend_from_slice(disk.whole.as_bytes());
+        let reply = {
+            let mut slot = self.broker.borrow_mut();
+            let b = slot.as_mut().expect("started");
+            b.send(&req).and_then(|_| b.read())
         };
-        let mut link = Link { child, to, from, relay, number: n };
-        match read_message(&mut link.from) {
+        match reply {
             Ok(Message::Ready(what)) => {
                 log(&format!("  link {n}: ready after {:.1} s ({what})", t.elapsed().as_secs_f32()));
-                *self.link.borrow_mut() = Some(link);
+                self.linked.set(Some(n));
                 Ok(())
             }
             Ok(Message::Failed(kind, e)) => {
                 log(&format!("  link {n}: couldn't take the recorder over: {e}"));
-                link.close();
                 let _ = self.wait_for_disc();
                 Err(kind.error(e))
             }
             Ok(Message::Answer(..)) | Err(_) => {
-                link.close();
-                let _ = self.wait_for_disc();
+                log(&format!("  link {n}: the USB helper stopped answering"));
+                self.lost();
                 Err(ScsiError::Other("The USB helper stopped before it was ready (the Hi-MD log has its notes)".into()))
             }
         }
     }
 
+    /// The helper has gone: macOS takes the recorder back when it ends.
+    fn lost(&self) {
+        self.linked.set(None);
+        let gone = self.broker.borrow_mut().take();
+        if let Some(b) = gone {
+            b.finish();
+        }
+        let _ = self.wait_for_disc();
+    }
+
     /// Send one command; (SCSI status, sense data, data read).
     pub fn command(&self, cdb: &[u8; 16], data_in: bool, len: usize, out: &[u8]) -> Result<(u8, [u8; 32], Vec<u8>), ScsiError> {
         self.connect()?;
-        let mut slot = self.link.borrow_mut();
-        let link = slot.as_mut().expect("connected");
-        let mut req = Vec::with_capacity(27 + out.len());
+        let mut req = Vec::with_capacity(26 + out.len());
         req.push(b'C');
         req.push(data_in as u8);
         req.extend_from_slice(&(len as u32).to_le_bytes());
         req.extend_from_slice(&(out.len() as u32).to_le_bytes());
         req.extend_from_slice(cdb);
         req.extend_from_slice(out);
-        let sent = link.to.as_mut().map(|w| w.write_all(&req).and_then(|_| w.flush()));
-        let reply = match sent {
-            Some(Ok(())) => read_message(&mut link.from),
-            Some(Err(e)) => Err(e),
-            None => Err(std::io::Error::other("closed")),
+        let reply = {
+            let mut slot = self.broker.borrow_mut();
+            match slot.as_mut() {
+                Some(b) => b.send(&req).and_then(|_| b.read()),
+                None => Err(std::io::Error::other("no helper")),
+            }
         };
         match reply {
             Ok(Message::Answer(status, sense, data)) => Ok((status, sense, data)),
             Ok(Message::Failed(kind, e)) => Err(kind.error(e)),
             Ok(Message::Ready(_)) | Err(_) => {
-                let n = link.number;
-                let gone = slot.take();
-                drop(slot);
-                log(&format!("  link {n}: the USB helper stopped answering"));
-                if let Some(l) = gone {
-                    l.close();
-                }
-                let _ = self.wait_for_disc();
+                log(&format!("  link {:?}: the USB helper stopped answering", self.linked.get()));
+                self.lost();
                 Err(ScsiError::Other("Lost the connection to the recorder (the Hi-MD log has the details)".into()))
             }
         }
@@ -571,9 +698,27 @@ impl Drive {
     /// The next steps use the disc's files: give the recorder back to macOS
     /// and wait until the disc is mounted again.
     pub fn use_files(&self) -> Result<(), String> {
-        let Some(link) = self.link.borrow_mut().take() else { return Ok(()) };
-        log(&format!("  link {}: giving the recorder back to macOS so the disc's files can be used", link.number));
-        link.close();
+        let Some(n) = self.linked.take() else { return Ok(()) };
+        log(&format!("  link {n}: giving the recorder back to macOS so the disc's files can be used"));
+        let t = Instant::now();
+        let reply = {
+            let mut slot = self.broker.borrow_mut();
+            match slot.as_mut() {
+                Some(b) => b.send(b"X").and_then(|_| b.read()),
+                None => Err(std::io::Error::other("no helper")),
+            }
+        };
+        match reply {
+            Ok(Message::Ready(what)) => log(&format!("  link {n}: {what} ({:.1} s)", t.elapsed().as_secs_f32())),
+            Ok(Message::Failed(_, e)) => log(&format!("  link {n}: {e}")),
+            _ => {
+                log(&format!("  link {n}: the USB helper stopped answering; macOS takes the recorder back as it ends"));
+                let gone = self.broker.borrow_mut().take();
+                if let Some(b) = gone {
+                    b.finish();
+                }
+            }
+        }
         self.wait_for_disc()
     }
 
@@ -631,6 +776,9 @@ impl Drive {
 impl Drop for Drive {
     fn drop(&mut self) {
         let _ = self.use_files();
+        if let Some(b) = self.broker.borrow_mut().take() {
+            b.finish();
+        }
     }
 }
 
@@ -693,7 +841,9 @@ impl Kind {
         match self {
             Kind::Other => ScsiError::Other(e),
             Kind::Busy => ScsiError::Busy(e),
-            Kind::Root => ScsiError::NeedsAdmin,
+            // Not NeedsAdmin: the writer itself mustn't run as root on a Mac
+            // (macOS then keeps it away from the disc's files).
+            Kind::Root => ScsiError::Other(format!("{e} (the USB helper didn't get administrator rights)")),
         }
     }
 }
@@ -1157,12 +1307,21 @@ impl Captured {
         let Some(dev) = usb_device_at(location) else {
             return Err(other(format!("The recorder isn't on USB port {location:#010x} any more")));
         };
+        let vendor = number(dev.0, "idVendor").unwrap_or(0);
         log(&format!(
-            "recorder on port {location:#010x}: {:04x}:{:04x} {}",
-            number(dev.0, "idVendor").unwrap_or(0),
+            "recorder on port {location:#010x}: {vendor:04x}:{:04x} {}",
             number(dev.0, "idProduct").unwrap_or(0),
             text(dev.0, "USB Product Name").unwrap_or_default()
         ));
+        // Only ever a recorder (Sony, or Buffalo's Hi-MD drive), and only its own disk.
+        if vendor != 0x054c && vendor != 0x0411 {
+            return Err(other(format!("The device on USB port {location:#010x} isn't a Sony recorder (vendor {vendor:04x}); not taking it over")));
+        }
+        if let Some(own) = dev.disk_below().and_then(|d| whole_disk(&format!("/dev/{d}"))) {
+            if own != whole {
+                return Err(other(format!("{whole} isn't the recorder's disk (that's {own}); not taking it over")));
+            }
+        }
         unmount(whole).map_err(other)?;
         // From here on, a failure has to give the disc back.
         let r = Self::capture(location, &dev);
@@ -1296,39 +1455,84 @@ impl Captured {
     }
 }
 
-/// `disc-harbor-himd --mac-link <USB port> <disk>`: take the recorder over,
-/// pass on the writer's commands until it closes the pipe, give it back.
-pub fn serve_link(location: &str, whole: &str) -> i32 {
-    let location = u32::from_str_radix(location.trim_start_matches("0x"), 16).unwrap_or(0);
-    let mut out = std::io::stdout().lock();
-    let mut input = std::io::stdin().lock();
-    if unsafe { libc::geteuid() } != 0 {
-        let _ = write_text(&mut out, b'E', Some(Kind::Root), "The USB helper needs to run as the administrator");
-        return 1;
-    }
+/// `disc-harbor-himd --mac-broker <folder>`: the administrator's USB helper.
+/// Through the folder's two pipes the writer asks it to take the recorder
+/// over ('L'), passes commands ('C') and asks for it to be given back ('X'),
+/// as many times as a job needs. When the writer closes the pipes (or goes
+/// away) it gives back anything it still holds and ends.
+pub fn serve_broker(dir: &str) -> i32 {
+    let dir = Path::new(dir);
+    log(&format!("USB helper {} started (as {})", env!("CARGO_PKG_VERSION"), if unsafe { libc::geteuid() } == 0 { "administrator" } else { "the user" }));
+    let r = (|| -> std::io::Result<i32> {
+        let mut input = std::fs::File::open(dir.join("to"))?;
+        let mut out = std::fs::OpenOptions::new().write(true).open(dir.join("from"))?;
+        loop {
+            let mut tag = [0u8; 1];
+            if input.read_exact(&mut tag).is_err() {
+                return Ok(0); // the writer closed the pipes: done
+            }
+            if tag[0] != b'L' {
+                log(&format!("unexpected request {:#04x}; stopping", tag[0]));
+                return Ok(1);
+            }
+            let location = read_u32(&mut input)?;
+            let whole = String::from_utf8_lossy(&read_bytes(&mut input, 64)?).into_owned();
+            if unsafe { libc::geteuid() } != 0 {
+                write_text(&mut out, b'E', Some(Kind::Root), "The USB helper needs to run as the administrator")?;
+                continue;
+            }
+            match serve_link(location, &whole, &mut input, &mut out)? {
+                Ending::GaveBack => continue,
+                Ending::Closed => return Ok(0),
+            }
+        }
+    })();
+    let code = match r {
+        Ok(c) => c,
+        Err(e) => {
+            log(&format!("the pipes to the writer failed: {e}"));
+            1
+        }
+    };
+    log(HELPER_ENDED);
+    code
+}
+
+enum Ending {
+    /// The writer asked for the recorder to be given back (it was).
+    GaveBack,
+    /// The writer went away (the recorder was given back).
+    Closed,
+}
+
+/// One round: take the recorder over, pass on commands, give it back.
+fn serve_link(location: u32, whole: &str, input: &mut impl Read, out: &mut impl Write) -> std::io::Result<Ending> {
     let t = Instant::now();
     let mut cap = match Captured::take(location, whole) {
         Ok(c) => c,
         Err((kind, e)) => {
             log(&format!("couldn't take the recorder over: {e}"));
-            let _ = write_text(&mut out, b'E', Some(kind), &e);
-            return 1;
+            write_text(out, b'E', Some(kind), &e)?;
+            return Ok(Ending::GaveBack);
         }
     };
     let what = format!("captured in {:.1} s", t.elapsed().as_secs_f32());
-    if write_text(&mut out, b'R', None, &what).is_err() {
+    if write_text(out, b'R', None, &what).is_err() {
         cap.give_back();
-        return 1;
+        return Ok(Ending::Closed);
     }
     let mut served = 0u32;
-    loop {
+    let ending = loop {
         let mut head = [0u8; 26];
         if input.read_exact(&mut head[..1]).is_err() {
-            break; // the writer closed the pipe: done
+            break Ending::Closed;
+        }
+        if head[0] == b'X' {
+            break Ending::GaveBack;
         }
         if head[0] != b'C' || input.read_exact(&mut head[1..26]).is_err() {
             log("unexpected request; stopping");
-            break;
+            break Ending::Closed;
         }
         let data_in = head[1] != 0;
         let len = u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as usize;
@@ -1337,14 +1541,14 @@ pub fn serve_link(location: &str, whole: &str) -> i32 {
         cdb.copy_from_slice(&head[10..26]);
         if len > MAX_DATA || out_len > MAX_DATA {
             log("request too large; stopping");
-            break;
+            break Ending::Closed;
         }
         let mut data = vec![0u8; out_len];
         if input.read_exact(&mut data).is_err() {
-            break;
+            break Ending::Closed;
         }
         served += 1;
-        let Some(bot) = cap.bot.as_mut() else { break };
+        let Some(bot) = cap.bot.as_mut() else { break Ending::Closed };
         let sent = match bot.command(&cdb, data_in, len, &data) {
             Ok((status, sense, reply)) => {
                 let mut v = Vec::with_capacity(38 + reply.len());
@@ -1355,15 +1559,18 @@ pub fn serve_link(location: &str, whole: &str) -> i32 {
                 v.extend_from_slice(&reply);
                 out.write_all(&v).and_then(|_| out.flush())
             }
-            Err((kind, e)) => write_text(&mut out, b'E', Some(kind), &e),
+            Err((kind, e)) => write_text(out, b'E', Some(kind), &e),
         };
         if sent.is_err() {
-            break;
+            break Ending::Closed;
         }
-    }
+    };
     log(&format!("{served} command(s) passed on in {:.1} s", t.elapsed().as_secs_f32()));
     cap.give_back();
-    0
+    if matches!(ending, Ending::GaveBack) {
+        write_text(out, b'R', None, "given back to macOS")?;
+    }
+    Ok(ending)
 }
 
 /// Started as root for the person: their user id, to give back the log and

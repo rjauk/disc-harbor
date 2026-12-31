@@ -260,11 +260,11 @@ fn main() {
         println!("disc-harbor-himd {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    // macOS: the helper that takes the recorder over for its commands (mac.rs).
+    // macOS: the administrator's helper that takes the recorder over for its commands (mac.rs).
     #[cfg(target_os = "macos")]
-    if let [flag, location, disk] = args.as_slice() {
-        if flag == "--mac-link" {
-            std::process::exit(mac::serve_link(location, disk));
+    if let [flag, dir] = args.as_slice() {
+        if flag == "--mac-broker" {
+            std::process::exit(mac::serve_broker(dir));
         }
     }
     let [job_file, result_file] = args.as_slice() else {
