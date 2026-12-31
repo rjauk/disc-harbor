@@ -1,10 +1,16 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.12
+## What's new in 0.1.13
+
+- **LP2 and LP4 on a Mac with nothing to install.** The atracdenc encoder now comes inside the Mac app, for Apple-silicon and Intel Macs, with libsndfile (which it needs to read music) built in. Before, it had to be built and installed separately.
+- **Rip CDs on a Mac.** Ripping now works on a Mac too, with everything it does elsewhere: the drive listed by its maker and model, the track list and CD-Text, the MusicBrainz names and cover, reading every part twice to catch read errors, "Rip and send", and Eject. If the Music app opens when a CD goes in, quit it before ripping.
+- **Update now on a Mac.** From this version on, a Mac can update itself like Windows and Linux: Disc Harbor downloads the new version, checks it, puts it in place of the old one and starts again. It needs the app dragged into Applications (or another folder of yours) first, not run straight from the download. This version itself still has to be downloaded by hand.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.13 is out (Windows and Linux). On a Mac, download the new `.dmg` this once and drag Disc Harbor onto Applications again; after that, Update now works on a Mac too.
+
+## What was new in 0.1.12
 
 - **Net MD recorders connect on a Mac.** macOS leaves a recorder with no driver "unconfigured", so Disc Harbor could see it but not open it, and then kept opening a new tab for it every two seconds (a Sharp IM-DR400 on an M1 MacBook Air). Disc Harbor now chooses the recorder's USB configuration itself before connecting, as Web MiniDisc does, and recognises a recorder by its USB port on a Mac, so a recorder that restarts is no longer taken for a new one. If a recorder still can't be opened, the activity log now says exactly why (on every system).
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.12 is out (Windows and Linux). On a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
 
 ## What was new in 0.1.11
 

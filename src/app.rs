@@ -135,9 +135,9 @@ fn encoder_help() -> &'static str {
     if cfg!(target_os = "windows") {
         "Needs the atracdenc encoder - see Settings › Long play."
     } else if cfg!(target_os = "macos") {
-        "Needs the free atracdenc encoder, which isn't included on a Mac. To turn this on, install atracdenc \
-         (see github.com/dcherednik/atracdenc) in /usr/local/bin or /opt/homebrew/bin, then open this list again, \
-         or choose its program in Settings › Long play."
+        "Needs the free atracdenc encoder. It comes inside Disc Harbor's Mac download from version 0.1.13: \
+         to turn this on, download the newest version and drag it onto Applications again. \
+         You can also choose an atracdenc program in Settings › Long play."
     } else {
         "Needs the free atracdenc encoder. It comes with Disc Harbor's Linux download (from version 0.1.5): to turn this on, \
          download the newest version, run install.sh in its folder again, then restart Disc Harbor. \

@@ -83,7 +83,7 @@ const FEATURES: &[(&str, &str, &str)] = &[
     ("Network folders", "Music on a NAS, added by its address (Windows and Linux).", "My-Music"),
     (
         "Rip CDs",
-        "Into My Music as FLAC or WAV, named from MusicBrainz with covers, while you use the rest of the app. \"Rip and send\" records them onto the disc straight after (Windows and Linux).",
+        "Into My Music as FLAC or WAV, named from MusicBrainz with covers, while you use the rest of the app. \"Rip and send\" records them onto the disc straight after.",
         "Ripping-CDs",
     ),
     (
@@ -102,7 +102,7 @@ const FEATURES: &[(&str, &str, &str)] = &[
         "Clean-up-library",
     ),
     ("Edit tags", "One track or a whole album.", "Editing-tags"),
-    ("Update now", "Install a new version from inside the app (Windows and Linux).", "Installing-and-updating"),
+    ("Update now", "Install a new version from inside the app (Windows, Linux, and Mac from 0.1.13).", "Installing-and-updating"),
 ];
 
 impl App {

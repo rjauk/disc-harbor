@@ -338,7 +338,7 @@ impl App {
 
     fn read_cd(&mut self) {
         let Some(letter) = self.rip.letter() else {
-            self.rip.note = Some((AMBER, if crate::cd::SUPPORTED { "No CD drive found. Plug in a CD drive and press Look again." } else { "Ripping CDs works on Windows and Linux for now." }.into()));
+            self.rip.note = Some((AMBER, if crate::cd::SUPPORTED { "No CD drive found. Plug in a CD drive and press Look again." } else { "Ripping CDs works on Windows, Linux and Mac." }.into()));
             return;
         };
         self.rip.clear_disc();

@@ -1,8 +1,9 @@
 //! Reading audio CDs: the drives, a disc's track list (TOC), CD-Text and the
 //! audio itself, read twice and compared so read errors are caught.
 //!
-//! Windows (the drive is opened as \\.\X: and asked with DeviceIoControl)
-//! and Linux (/dev/sr0, asked with the kernel's CD-ROM requests); other
+//! Windows (the drive is opened as \\.\X: and asked with DeviceIoControl),
+//! Linux (/dev/sr0, asked with the kernel's CD-ROM requests) and macOS
+//! (drives found with drutil, the disc read through /dev/rdiskN); other
 //! systems get a clear message.
 
 use sha1::{Digest, Sha1};
@@ -576,6 +577,312 @@ mod lin {
     }
 }
 
+// ---------------------------------------------------------------------------
+// macOS: a CD drive only becomes a device (/dev/diskN) while a disc is in
+// it, so drives are listed, and their disc found, with macOS's own drutil
+// tool; a drive is known by its number in that list ("drive 1"). The disc
+// is then read with the CD requests of macOS's storage drivers
+// (IOCDMediaBSDClient.h) on the raw device /dev/rdiskN, which macOS lets
+// the person at the computer read while the disc is in.
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::mac_text::*;
+    use super::*;
+    use std::os::fd::AsRawFd;
+
+    /// "User data" of a sector: all 2352 bytes of an audio sector.
+    const SECTOR_AREA_USER: u8 = 0x10;
+    const SECTOR_TYPE_CDDA: u8 = 0x01;
+    /// READ TOC formats: the full TOC (every session) and CD-Text.
+    const TOC_FORMAT_FULL: u8 = 0x02;
+    const TOC_FORMAT_TEXT: u8 = 0x05;
+
+    #[repr(C)]
+    struct CdRead {
+        /// Byte offset: sector * 2352.
+        offset: u64,
+        sector_area: u8,
+        sector_type: u8,
+        reserved: [u8; 10],
+        buffer_length: u32,
+        buffer: *mut u8,
+    }
+
+    #[repr(C)]
+    struct CdReadToc {
+        format: u8,
+        format_as_time: u8,
+        reserved1: [u8; 5],
+        /// Session or track.
+        address: u8,
+        reserved2: [u8; 6],
+        buffer_length: u16,
+        buffer: *mut u8,
+    }
+
+    /// _IOWR('d', n, T) from <sys/ioccom.h>.
+    const fn iowr(n: u8, size: usize) -> libc::c_ulong {
+        (0x8000_0000u32 | 0x4000_0000 | (((size as u32) & 0x1fff) << 16) | ((b'd' as u32) << 8) | n as u32) as libc::c_ulong
+    }
+    const DKIOCCDREAD: libc::c_ulong = iowr(96, std::mem::size_of::<CdRead>());
+    const DKIOCCDREADTOC: libc::c_ulong = iowr(100, std::mem::size_of::<CdReadToc>());
+
+    // The layouts and request numbers match macOS's header (64-bit),
+    // checked when the Mac version is built.
+    const _: () = {
+        use std::mem::{offset_of, size_of};
+        assert!(size_of::<CdRead>() == 32);
+        assert!(offset_of!(CdRead, buffer_length) == 20);
+        assert!(offset_of!(CdRead, buffer) == 24);
+        assert!(size_of::<CdReadToc>() == 24);
+        assert!(offset_of!(CdReadToc, buffer_length) == 14);
+        assert!(offset_of!(CdReadToc, buffer) == 16);
+        assert!(DKIOCCDREAD == 0xC020_6460);
+        assert!(DKIOCCDREADTOC == 0xC018_6464);
+    };
+
+    fn drutil(args: &[&str]) -> Result<String, String> {
+        let out = std::process::Command::new("/usr/bin/drutil")
+            .args(args)
+            .output()
+            .map_err(|e| format!("Couldn't ask macOS about CD drives ({e})"))?;
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    }
+
+    /// The disc's device in a drive, from `drutil status`.
+    fn disc_device(letter: &str) -> Result<String, String> {
+        let status = drutil(&["-drive", number(letter), "status"])?;
+        disc_device_in(&status)
+    }
+
+    pub struct Drive(std::fs::File);
+
+    impl Drive {
+        pub fn open(letter: &str) -> Result<Self, String> {
+            let dev = disc_device(letter)?;
+            std::fs::File::open(&dev).map(Drive).map_err(|e| match e.raw_os_error() {
+                Some(libc::EACCES) | Some(libc::EPERM) => format!("macOS won't let Disc Harbor read the disc ({dev})"),
+                Some(libc::EBUSY) => "The disc is in use by another program (such as Music): quit it and press Look again".to_string(),
+                _ => format!("Couldn't open the disc ({dev}: {e})"),
+            })
+        }
+
+        fn read_toc(&self, format: u8) -> Result<Vec<u8>, std::io::Error> {
+            let mut buf = vec![0u8; 0xFFFE];
+            let mut req = CdReadToc {
+                format,
+                format_as_time: 0,
+                reserved1: [0; 5],
+                address: 0,
+                reserved2: [0; 6],
+                buffer_length: buf.len() as u16,
+                buffer: buf.as_mut_ptr(),
+            };
+            let r = unsafe { libc::ioctl(self.0.as_raw_fd(), DKIOCCDREADTOC, &mut req) };
+            if r < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            buf.truncate(req.buffer_length as usize);
+            Ok(buf)
+        }
+
+        pub fn toc(&self) -> Result<Toc, String> {
+            let raw = self.read_toc(TOC_FORMAT_FULL).map_err(|e| format!("Couldn't read the disc's track list ({e})"))?;
+            parse_full_toc(&raw)
+        }
+
+        pub fn cd_text(&self) -> Option<CdText> {
+            let buf = self.read_toc(TOC_FORMAT_TEXT).ok()?;
+            if buf.len() < 4 {
+                return None;
+            }
+            let len = (u16::from_be_bytes([buf[0], buf[1]]) as usize + 2).min(buf.len());
+            parse_cd_text(&buf[4..len])
+        }
+
+        /// Read `count` sectors of audio starting at `lba`.
+        pub fn read(&self, lba: u32, count: u32) -> Result<Vec<u8>, std::io::Error> {
+            let mut out = vec![0u8; count as usize * SECTOR_BYTES];
+            let mut req = CdRead {
+                offset: lba as u64 * SECTOR_BYTES as u64,
+                sector_area: SECTOR_AREA_USER,
+                sector_type: SECTOR_TYPE_CDDA,
+                reserved: [0; 10],
+                buffer_length: out.len() as u32,
+                buffer: out.as_mut_ptr(),
+            };
+            let r = unsafe { libc::ioctl(self.0.as_raw_fd(), DKIOCCDREAD, &mut req) };
+            if r < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if (req.buffer_length as usize) < out.len() {
+                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "short read"));
+            }
+            Ok(out)
+        }
+    }
+
+    pub fn eject(letter: &str) -> Result<(), String> {
+        let out = std::process::Command::new("/usr/bin/drutil")
+            .args(["-drive", number(letter), "eject"])
+            .output()
+            .map_err(|e| format!("Couldn't eject ({e})"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!("Couldn't eject ({})", String::from_utf8_lossy(&out.stderr).trim()))
+        }
+    }
+
+    pub fn drives() -> Vec<CdDrive> {
+        drutil(&["list"]).map(|s| drives_in(&s)).unwrap_or_default()
+    }
+}
+
+/// Reading what macOS's tools and the drive say (no Mac needed, so it's
+/// tested everywhere).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod mac_text {
+    use super::*;
+
+    /// The drive's number from "drive 1".
+    pub fn number(letter: &str) -> &str {
+        letter.trim_start_matches("drive").trim()
+    }
+
+    /// The disc's raw device, from `drutil status` ("Name: /dev/disk4").
+    pub fn disc_device_in(status: &str) -> Result<String, String> {
+        if let Some(i) = status.find("Name:") {
+            let name: String = status[i + 5..].split_whitespace().next().unwrap_or("").to_string();
+            if let Some(disk) = name.strip_prefix("/dev/disk") {
+                return Ok(format!("/dev/rdisk{disk}"));
+            }
+        }
+        if status.contains("No Media") {
+            Err("There's no disc in the drive".into())
+        } else if status.trim().is_empty() {
+            Err("macOS didn't find that CD drive: is it still plugged in?".into())
+        } else {
+            Err("The disc is still spinning up: press Look again in a moment".into())
+        }
+    }
+
+    /// The full TOC (READ TOC format 2, as the drive sends it): a 4-byte
+    /// header, then 11 bytes per entry: session, ADR/control, TNO, point,
+    /// time (M S F), zero, start (M S F). Points 1-99 are tracks; A2 is a
+    /// session's lead-out.
+    pub fn parse_full_toc(raw: &[u8]) -> Result<Toc, String> {
+        if raw.len() < 4 {
+            return Err("This doesn't look like an audio CD".into());
+        }
+        let len = (u16::from_be_bytes([raw[0], raw[1]]) as usize + 2).min(raw.len());
+        let lba = |m: u8, s: u8, f: u8| ((m as u32 * 60 + s as u32) * 75 + f as u32).saturating_sub(LEAD_IN);
+        let mut tracks: Vec<TocTrack> = Vec::new();
+        let mut leadout = 0u32;
+        for d in raw[4..len].chunks_exact(11) {
+            let control = d[1] & 0x0f;
+            let point = d[3];
+            let start = lba(d[8], d[9], d[10]);
+            match point {
+                1..=99 => {
+                    if !tracks.iter().any(|t| t.number == point) {
+                        tracks.push(TocTrack { number: point, start, audio: control & 0x04 == 0 });
+                    }
+                }
+                // The last session's lead-out ends the disc.
+                0xA2 => leadout = leadout.max(start),
+                _ => {}
+            }
+        }
+        tracks.sort_by_key(|t| t.number);
+        if tracks.is_empty() || leadout == 0 {
+            return Err("This doesn't look like an audio CD".into());
+        }
+        if !tracks.iter().any(|t| t.audio) {
+            return Err("This disc has no audio tracks (it's a data disc)".into());
+        }
+        Ok(Toc { tracks, leadout })
+    }
+
+    /// The drives in `drutil list`: a heading line (Vendor, Product, Rev...)
+    /// then one numbered line per drive, in columns under the headings.
+    pub fn drives_in(list: &str) -> Vec<CdDrive> {
+        let mut lines = list.lines();
+        let Some(head) = lines.find(|l| l.contains("Vendor") && l.contains("Product")) else { return Vec::new() };
+        let col = |name: &str| head.find(name);
+        let (vendor, product, rev) = (col("Vendor"), col("Product"), col("Rev"));
+        // A column boundary, moved on to the next space so a word that runs
+        // past its heading isn't split.
+        let snap = |l: &str, b: Option<usize>| -> usize {
+            let bytes = l.as_bytes();
+            let mut b = b.unwrap_or(l.len()).min(l.len());
+            while b > 0 && b < l.len() && !bytes[b - 1].is_ascii_whitespace() {
+                b += 1;
+            }
+            b
+        };
+        let cut = |l: &str, a: Option<usize>, b: Option<usize>| -> String {
+            let a = if a == vendor { a.unwrap_or(0).min(l.len()) } else { snap(l, a) };
+            let b = snap(l, b).max(a);
+            l.get(a..b).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        lines
+            .filter_map(|l| {
+                let n: String = l.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+                if n.is_empty() {
+                    return None;
+                }
+                let product = format!("{} {}", cut(l, vendor, product), cut(l, product, rev)).trim().to_string();
+                let letter = format!("drive {n}");
+                let name = if product.is_empty() { format!("CD drive ({letter})") } else { format!("{product} ({letter})") };
+                Some(CdDrive { letter, name })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reads_drutil() {
+        let list = "   Vendor   Product           Rev   Bus       SupportLevel\n1  ASUS     BW-12D1S-U        1.00  USB       Unsupported\n2  MATSHITA DVD-R   UJ-85J    FM0S  ATAPI     Apple Shipping Drive\n";
+        let d = drives_in(list);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0], CdDrive { letter: "drive 1".into(), name: "ASUS BW-12D1S-U (drive 1)".into() });
+        assert_eq!(d[1].name, "MATSHITA DVD-R UJ-85J (drive 2)");
+        // Columns a little out of line still don't split a name.
+        let skew = " Vendor   Product           Rev\n2  MATSHITA DVD-R   UJ-85J    FM0S\n";
+        assert_eq!(drives_in(skew)[0].name, "MATSHITA DVD-R UJ-85J (drive 2)");
+        assert_eq!(number("drive 2"), "2");
+        let status = " Vendor   Product           Rev\n ASUS     BW-12D1S-U        1.00\n\n           Type: CD-ROM               Name: /dev/disk4\n       Sessions: 1                  Tracks: 12\n";
+        assert_eq!(disc_device_in(status).unwrap(), "/dev/rdisk4");
+        assert!(disc_device_in("           Type: No Media Inserted\n").unwrap_err().contains("no disc"));
+    }
+
+    #[test]
+    fn reads_a_full_toc() {
+        // Two audio tracks and a data track in a second session.
+        let entry = |session: u8, ctrl: u8, point: u8, m: u8, s: u8, f: u8| vec![session, 0x10 | ctrl, 0, point, 0, 0, 0, 0, m, s, f];
+        let mut body = Vec::new();
+        body.extend(entry(1, 0, 0xA0, 1, 0, 0));
+        body.extend(entry(1, 0, 0xA1, 2, 0, 0));
+        body.extend(entry(1, 0, 0xA2, 10, 0, 0));
+        body.extend(entry(1, 0, 1, 0, 2, 0));
+        body.extend(entry(1, 0, 2, 4, 2, 0));
+        body.extend(entry(2, 4, 3, 13, 0, 0));
+        body.extend(entry(2, 4, 0xA2, 20, 0, 0));
+        let mut raw = vec![0u8, 0, 1, 2];
+        let len = (body.len() + 2) as u16;
+        raw[..2].copy_from_slice(&len.to_be_bytes());
+        raw.extend(body);
+        let toc = parse_full_toc(&raw).unwrap();
+        assert_eq!(toc.tracks.len(), 3);
+        assert_eq!(toc.tracks[0], TocTrack { number: 1, start: 0, audio: true });
+        assert_eq!(toc.tracks[1].start, 4 * 60 * 75);
+        assert!(!toc.tracks[2].audio);
+        assert_eq!(toc.leadout, 20 * 60 * 75 - 150);
+        assert_eq!(toc.audio_tracks().len(), 2);
+    }
+}
+
 /// A Sony "ATRAC Audio Device" (a player that shows up as a drive, not a
 /// CD drive), from the drive's own identification: SonicStage's device
 /// monitor (SSAAD.exe, 0x404ec0) asks the drive (SCSI INQUIRY, 56 bytes)
@@ -593,34 +900,36 @@ pub fn atrac_audio_device(vendor: &str, product: &str) -> bool {
 use win as sys;
 #[cfg(target_os = "linux")]
 use lin as sys;
+#[cfg(target_os = "macos")]
+use mac as sys;
 
 /// The CD / DVD drives on this computer.
 pub fn drives() -> Vec<CdDrive> {
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     {
         sys::drives()
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         Vec::new()
     }
 }
 
 /// Ripping CDs works here.
-pub const SUPPORTED: bool = cfg!(any(target_os = "windows", target_os = "linux"));
+pub const SUPPORTED: bool = cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos"));
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
-const NOT_HERE: &str = "Ripping CDs works on Windows and Linux for now";
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+const NOT_HERE: &str = "Ripping CDs works on Windows, Linux and Mac";
 
 /// The disc's track list and, if the disc has them, its CD-Text titles.
 pub fn read_disc(letter: &str) -> Result<(Toc, Option<CdText>), String> {
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     {
         let d = sys::Drive::open(letter)?;
         let toc = d.toc()?;
         Ok((toc, d.cd_text()))
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = letter;
         Err(NOT_HERE.into())
@@ -632,7 +941,12 @@ pub fn eject(letter: &str) -> Result<(), String> {
     {
         sys::Drive::open(letter)?.eject()
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    // macOS ejects through drutil, which also lets go of the mounted disc.
+    #[cfg(target_os = "macos")]
+    {
+        sys::eject(letter)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = letter;
         Err(NOT_HERE.into())
@@ -646,7 +960,7 @@ const CHUNK: u32 = 20;
 /// whole track is read twice and compared; stretches that differ are read
 /// again until two reads agree. `progress(0..1)`; `cancelled()` stops it.
 pub fn rip_track(letter: &str, start: u32, count: u32, verify: bool, progress: &mut dyn FnMut(&str, f32), cancelled: &dyn Fn() -> bool) -> Result<(Vec<i16>, ReadReport), String> {
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     {
         let d = sys::Drive::open(letter)?;
         let read = |lba: u32, n: u32| -> Result<Vec<u8>, String> {
@@ -700,7 +1014,7 @@ pub fn rip_track(letter: &str, start: u32, count: u32, verify: bool, progress: &
         let samples = first.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
         Ok((samples, report))
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = (letter, start, count, verify, progress, cancelled);
         Err(NOT_HERE.into())

@@ -6,7 +6,9 @@
 //! Windows: the running program can't be written over, but it can be moved
 //! aside; the moved copy is tidied away on the next start. Linux: a new file
 //! is written next to each program and renamed over it, which a running
-//! program allows. Your music and settings aren't touched.
+//! program allows. Mac: the disk image is opened out of sight, the new
+//! "Disc Harbor.app" copied next to this one, and the two swapped (a running
+//! app can be moved). Your music and settings aren't touched.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -15,17 +17,31 @@ use serde_json::Value;
 
 const TAG_URL: &str = "https://api.github.com/repos/rjauk/disc-harbor/releases/tags/v";
 
-/// Can this copy update itself? (Windows and Linux on x86-64; a Mac copy
-/// is updated from the download page, and a copy being built shouldn't
+/// Can this copy update itself? (Windows and Linux on x86-64, and a Mac
+/// app in a folder it can be replaced in; a copy being built shouldn't
 /// replace itself.)
 pub fn supported() -> bool {
-    let os = cfg!(any(target_os = "windows", target_os = "linux")) && cfg!(target_arch = "x86_64");
-    os && std::env::current_exe().is_ok_and(|p| !crate::install::is_build_copy(&p))
+    let os = (cfg!(any(target_os = "windows", target_os = "linux")) && cfg!(target_arch = "x86_64")) || cfg!(target_os = "macos");
+    os && std::env::current_exe().is_ok_and(|p| !crate::install::is_build_copy(&p) && !mac_read_only(&p))
+}
+
+/// A Mac app run straight from the download (macOS runs it from a hidden,
+/// read-only copy until it's moved into a folder such as Applications) or
+/// from the disk image can't be replaced.
+pub fn mac_read_only(exe: &Path) -> bool {
+    let s = exe.to_string_lossy();
+    cfg!(target_os = "macos") && (s.contains("/AppTranslocation/") || s.starts_with("/Volumes/"))
 }
 
 /// The end of this computer's download's name.
 fn asset_suffix() -> &'static str {
-    if cfg!(target_os = "windows") { "-windows-x64.zip" } else { "-linux-x86_64.tar.gz" }
+    if cfg!(target_os = "windows") {
+        "-windows-x64.zip"
+    } else if cfg!(target_os = "macos") {
+        "-macos.dmg"
+    } else {
+        "-linux-x86_64.tar.gz"
+    }
 }
 
 /// How an update is going.
@@ -77,7 +93,10 @@ fn sha256_of(path: &Path) -> Result<String, String> {
         use std::os::windows::process::CommandExt;
         std::process::Command::new("certutil").arg("-hashfile").arg(path).arg("SHA256").creation_flags(0x0800_0000).output()
     };
-    #[cfg(not(target_os = "windows"))]
+    // A Mac has shasum (sha256sum only on newer macOS).
+    #[cfg(target_os = "macos")]
+    let out = std::process::Command::new("/usr/bin/shasum").args(["-a", "256"]).arg(path).output();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let out = std::process::Command::new("sha256sum").arg(path).output();
     let out = out.map_err(|e| format!("Couldn't check the download ({e})"))?;
     let text = String::from_utf8_lossy(&out.stdout);
@@ -118,6 +137,7 @@ fn download(agent: &ureq::Agent, url: &str, to: &Path, size: u64, report: &dyn F
 /// Unpack the download with the computer's own tar. Windows 10 and 11 come
 /// with one (in System32) that also unpacks zip files; it's named in full so
 /// another tar on the PATH (Git's, say, which can't) isn't picked instead.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn unpack(archive: &Path, into: &Path) -> std::io::Result<bool> {
     #[cfg(target_os = "windows")]
     let mut tar = {
@@ -137,6 +157,7 @@ fn unpack(archive: &Path, into: &Path) -> std::io::Result<bool> {
 }
 
 /// The folder an archive unpacked into (it holds one folder).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn single_folder(dir: &Path) -> Result<PathBuf, String> {
     let dirs: Vec<PathBuf> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     match dirs.as_slice() {
@@ -160,8 +181,17 @@ pub fn update_to(v: &str, report: &dyn Fn(Step)) -> Result<PathBuf, String> {
         .into_json()
         .map_err(|e| format!("GitHub sent something unreadable ({e})"))?;
     let list = assets(&release);
-    let file = list.iter().find(|a| a.name.ends_with(asset_suffix())).ok_or("This release has no download for this computer")?;
+    let file = list.iter().find(|a| a.name.ends_with(asset_suffix())).ok_or(if cfg!(target_os = "macos") {
+        "This release's Mac download isn't ready yet (it's sometimes added a few hours later); try again later"
+    } else {
+        "This release has no download for this computer"
+    })?;
     let sums = list.iter().find(|a| a.name == "SHA256SUMS.txt").ok_or("This release has no checksums to check the download with")?;
+
+    // As the system gave it (on Windows, canonicalising adds a "\\?\" prefix).
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    let bundle = mac::bundle_of(&exe)?;
 
     let work = std::env::temp_dir().join("disc-harbor").join(format!("update-{v}-{}", crate::library::now_secs()));
     std::fs::create_dir_all(&work).map_err(|e| format!("Couldn't make a temporary folder: {e}"))?;
@@ -175,21 +205,128 @@ pub fn update_to(v: &str, report: &dyn Fn(Step)) -> Result<PathBuf, String> {
         return Err("The download doesn't match its checksum, so it wasn't used; try again".into());
     }
 
-    report(Step::Unpacking);
-    let unpacked = work.join("unpacked");
-    std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
-    let ok = unpack(&archive, &unpacked).map_err(|e| format!("Couldn't unpack the update ({e})"))?;
-    if !ok {
-        return Err("Couldn't unpack the update".into());
+    #[cfg(target_os = "macos")]
+    {
+        report(Step::Unpacking);
+        let staged = mac::stage_app(&archive, &work, &bundle)?;
+        report(Step::Installing);
+        mac::swap(&staged, &bundle)?;
+        Ok(exe)
     }
-    let new = single_folder(&unpacked)?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        report(Step::Unpacking);
+        let unpacked = work.join("unpacked");
+        std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
+        let ok = unpack(&archive, &unpacked).map_err(|e| format!("Couldn't unpack the update ({e})"))?;
+        if !ok {
+            return Err("Couldn't unpack the update".into());
+        }
+        let new = single_folder(&unpacked)?;
 
-    report(Step::Installing);
-    // As the system gave it (on Windows, canonicalising adds a "\\?\" prefix).
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe.parent().ok_or("Couldn't find this program's folder")?.to_path_buf();
-    put_in_place(&new, &exe, &dir)?;
-    Ok(exe)
+        report(Step::Installing);
+        let dir = exe.parent().ok_or("Couldn't find this program's folder")?.to_path_buf();
+        put_in_place(&new, &exe, &dir)?;
+        Ok(exe)
+    }
+}
+
+/// The Mac's way: the new app comes in a disk image.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    /// "…/Disc Harbor.app" from "…/Disc Harbor.app/Contents/MacOS/disc-harbor",
+    /// after checking its folder can be written to (Applications can, for
+    /// the computer's administrators).
+    pub fn bundle_of(exe: &Path) -> Result<PathBuf, String> {
+        let bundle = exe
+            .ancestors()
+            .nth(3)
+            .filter(|b| b.extension().is_some_and(|e| e == "app"))
+            .ok_or("This copy isn't inside Disc Harbor.app, so it can't update itself; download the new version from the GitHub page")?
+            .to_path_buf();
+        let parent = bundle.parent().ok_or("Couldn't find the app's folder")?;
+        let probe = parent.join(format!(".disc-harbor-update-{}", std::process::id()));
+        std::fs::write(&probe, b"").map_err(|_| {
+            format!(
+                "macOS won't let Disc Harbor change {}: download the new version from the GitHub page and drag it there instead",
+                parent.display()
+            )
+        })?;
+        let _ = std::fs::remove_file(&probe);
+        Ok(bundle)
+    }
+
+    /// Open the disk image (without showing it in Finder), copy the app in
+    /// it next to this one, and close the image again. Gives the copy.
+    pub fn stage_app(dmg: &Path, work: &Path, bundle: &Path) -> Result<PathBuf, String> {
+        let mnt = work.join("image");
+        std::fs::create_dir_all(&mnt).map_err(|e| format!("Couldn't make a temporary folder: {e}"))?;
+        let attached = Command::new("/usr/bin/hdiutil")
+            .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-noverify", "-quiet", "-mountpoint"])
+            .arg(&mnt)
+            .arg(dmg)
+            .status()
+            .map_err(|e| format!("Couldn't open the update's disk image ({e})"))?;
+        if !attached.success() {
+            return Err("Couldn't open the update's disk image".into());
+        }
+        let copied = (|| {
+            let app = std::fs::read_dir(&mnt)
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|e| e == "app") && p.join("Contents/MacOS/disc-harbor").is_file())
+                .ok_or("The update doesn't hold Disc Harbor")?;
+            let name = bundle.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let staged = bundle.with_file_name(format!(".{name}.new-{}", crate::library::now_secs()));
+            // ditto copies an app as it is: signatures, links and all.
+            let ok = Command::new("/usr/bin/ditto").arg(&app).arg(&staged).status().map(|s| s.success()).unwrap_or(false);
+            if !ok || !staged.join("Contents/MacOS/disc-harbor").is_file() {
+                let _ = std::fs::remove_dir_all(&staged);
+                return Err("Couldn't copy the new version next to this one".to_string());
+            }
+            Ok(staged)
+        })();
+        let detached = Command::new("/usr/bin/hdiutil").args(["detach", "-quiet"]).arg(&mnt).status().map(|s| s.success()).unwrap_or(false);
+        if !detached {
+            let _ = Command::new("/usr/bin/hdiutil").args(["detach", "-quiet", "-force"]).arg(&mnt).status();
+        }
+        copied
+    }
+
+    /// Put the new app where this one is (this one is moved aside first,
+    /// and put back if that fails), then throw the old one away.
+    pub fn swap(staged: &Path, bundle: &Path) -> Result<(), String> {
+        let name = bundle.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let aside = bundle.with_file_name(format!(".{name}.old-{}", crate::library::now_secs()));
+        if let Err(e) = std::fs::rename(bundle, &aside) {
+            let _ = std::fs::remove_dir_all(staged);
+            return Err(format!("Couldn't move the old version aside: {e}"));
+        }
+        if let Err(e) = std::fs::rename(staged, bundle) {
+            let _ = std::fs::rename(&aside, bundle);
+            let _ = std::fs::remove_dir_all(staged);
+            return Err(format!("Couldn't put the new version in place: {e}"));
+        }
+        // The running copy keeps what it has open; the files can go.
+        let _ = std::fs::remove_dir_all(&aside);
+        Ok(())
+    }
+
+    /// Start the app again through macOS (as a new copy, as this one is
+    /// still closing).
+    pub fn start(bundle: &Path, from_version: &str) -> Result<(), String> {
+        Command::new("/usr/bin/open")
+            .arg("-n")
+            .arg(bundle)
+            .args(["--args", "--updated-from", from_version])
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Updated, but couldn't start the new version ({e}); open Disc Harbor again"))
+    }
 }
 
 /// Windows: "Disc Harbor.exe" (or however this copy is named), the Hi-MD
@@ -220,6 +357,7 @@ fn put_in_place(new: &Path, exe: &Path, dir: &Path) -> Result<(), String> {
 /// Linux: the program, the Hi-MD writer and atracdenc (the encoder only if
 /// Disc Harbor put it there; one the person installed is left alone).
 #[cfg(not(target_os = "windows"))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn put_in_place(new: &Path, exe: &Path, dir: &Path) -> Result<(), String> {
     let main = new.join("disc-harbor");
     if !main.is_file() {
@@ -260,6 +398,7 @@ fn replace(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "windows"))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn replace(from: &Path, to: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let dir = to.parent().ok_or("Couldn't find the program's folder")?;
@@ -286,6 +425,10 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// Start the new copy (it tidies the old one away), so this one can close.
 pub fn start(exe: &Path, from_version: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = exe.ancestors().nth(3).filter(|b| b.extension().is_some_and(|e| e == "app")) {
+        return mac::start(bundle, from_version);
+    }
     std::process::Command::new(exe)
         .arg("--updated-from")
         .arg(from_version)
@@ -314,12 +457,25 @@ mod tests {
         let v = serde_json::json!({"assets": [
             {"name": "DiscHarbor-0.1.4-windows-x64.zip", "browser_download_url": "https://x/w.zip", "size": 10},
             {"name": "disc-harbor-0.1.4-linux-x86_64.tar.gz", "browser_download_url": "https://x/l.tgz", "size": 20},
+            {"name": "DiscHarbor-0.1.4-macos.dmg", "browser_download_url": "https://x/m.dmg", "size": 30},
             {"name": "SHA256SUMS.txt", "browser_download_url": "https://x/s.txt", "size": 1}
         ]});
         let a = assets(&v);
-        assert_eq!(a.len(), 3);
+        assert_eq!(a.len(), 4);
         let mine = a.iter().find(|x| x.name.ends_with(asset_suffix())).unwrap();
         assert!(mine.url.starts_with("https://x/"));
+    }
+
+    /// A Mac app run from the download or the disk image can't replace itself.
+    #[test]
+    fn a_mac_app_run_from_the_download_is_read_only() {
+        let translocated = Path::new("/private/var/folders/x/T/AppTranslocation/ABC/d/Disc Harbor.app/Contents/MacOS/disc-harbor");
+        let image = Path::new("/Volumes/Disc Harbor 0.1.13/Disc Harbor.app/Contents/MacOS/disc-harbor");
+        let installed = Path::new("/Applications/Disc Harbor.app/Contents/MacOS/disc-harbor");
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(mac_read_only(translocated), mac);
+        assert_eq!(mac_read_only(image), mac);
+        assert!(!mac_read_only(installed));
     }
 
     /// The computer's own checksum tool gives the known SHA-256 of "abc".

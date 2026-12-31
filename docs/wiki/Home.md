@@ -35,7 +35,7 @@ No recorder to hand? Press **Try demo disc** to try everything with a pretend re
 - [Name from album](Name-from-album): name a disc of untitled tracks from MusicBrainz
 - [Label maker](Label-maker): print J-cards for the case and stick-on labels for the disc
 - [Hi-MD discs](Hi-MD-discs): PCM, ATRAC3plus, MP3 as is, editing, copying back, finishing and disconnecting
-- [Ripping CDs](Ripping-CDs) (Windows and Linux)
+- [Ripping CDs](Ripping-CDs) (Windows, Linux and Mac)
 - [Recording records and tapes](Recording-records-and-tapes): Line in, Line Sync, cutting into tracks
 - [Editing tags](Editing-tags)
 - [Clean up library](Clean-up-library) and the Recycle Bin

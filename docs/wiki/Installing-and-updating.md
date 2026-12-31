@@ -41,9 +41,9 @@ The encoder uses the libsndfile library, which almost every Linux desktop alread
 2. The first time, right-click (or Control-click) Disc Harbor in Applications, choose **Open**, then **Open** again. macOS asks this once because the app isn't from the App Store. On newer macOS, if there's no Open button: **System Settings › Privacy & Security › Open Anyway**.
 3. When you first record a record or tape, macOS asks to let Disc Harbor use the sound input: choose **Allow**.
 
-MiniDisc recorders need no driver on a Mac. SP needs nothing extra; LP2 and LP4 need the free [atracdenc](https://github.com/dcherednik/atracdenc) encoder, which isn't included on the Mac: put `atracdenc` in `/usr/local/bin` or `/opt/homebrew/bin` and Disc Harbor finds it by itself.
+MiniDisc recorders need no driver on a Mac. LP2 and LP4 use the free [atracdenc](https://github.com/dcherednik/atracdenc) encoder, which comes inside the Mac app from version 0.1.13, so there's nothing to install (before that it had to be installed separately).
 
-Not on a Mac: ripping CDs, recording another app's sound, and writing PCM or ATRAC to Hi-MD discs ("MP3 as is" works).
+Not on a Mac: recording another app's sound, and writing PCM or ATRAC to Hi-MD discs ("MP3 as is" works).
 
 **Uninstalling:** drag Disc Harbor from Applications to the Bin. Your music is never touched.
 
@@ -53,8 +53,8 @@ Disc Harbor looks on GitHub once a day for a newer version (turn this off in **S
 
 ![The update window: Update now, What's new, Not now](images/update.png)
 
-- **Update now** (Windows and Linux, from 0.1.5 on): downloads the new version, checks it against the release's checksums, puts it in place of this copy and starts Disc Harbor again. Your music and settings are kept. On Linux the included encoder is updated too.
-- **What's new** opens the release page. On a Mac, download the new `.dmg` from there and drag it onto Applications again.
+- **Update now** (Windows and Linux from 0.1.5, Mac from 0.1.13): downloads the new version, checks it against the release's checksums, puts it in place of this copy and starts Disc Harbor again. Your music and settings are kept. On Linux the included encoder is updated too; on a Mac the whole app is replaced. A Mac copy must be in **Applications** (or another folder of yours) to update itself: one opened straight from the download is run by macOS from a read-only hidden copy, and offers **Open the download page** instead.
+- **What's new** opens the release page.
 - **Not now** hides the notice until the next version.
 
 **Update now waits while Disc Harbor is busy.** It's greyed out, with the reason shown, while music is being sent to a recorder, a recorder is changing its disc, a recording or CD rip is under way, Clean up library is changing files, or tags are being saved. Once that has finished, the button works.

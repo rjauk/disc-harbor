@@ -136,6 +136,9 @@ jobs:
       # next to it, from its author's release of the same version.
       - name: atracdenc's source code
         run: curl -fsSL -o downloads/atracdenc-0.2.3-source.tar.xz https://github.com/dcherednik/atracdenc/releases/download/0.2.3/atracdenc-0.2.3.tar.xz
+      # The Mac download's atracdenc has libsndfile (LGPL-2.1) built in.
+      - name: libsndfile's source code
+        run: curl -fsSL -o downloads/libsndfile-1.2.2-source.tar.xz https://github.com/libsndfile/libsndfile/releases/download/1.2.2/libsndfile-1.2.2.tar.xz
       - name: Checksums
         run: cd downloads && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3

@@ -13,3 +13,6 @@ marked "Disc Harbor patch" in the code:
   four times no longer crashes the caller (`unreachable!`); it is waited
   for up to about half a minute and then reported as an error.
 - `src/netmd/utils.rs`: removed redundant brackets (a compiler warning).
+- `src/netmd/base.rs` and `src/netmd/interface.rs`: the "usb connection
+  error" and "communication with the device failed" messages now include
+  the error underneath, so a recorder that can't be opened says why.

@@ -31,13 +31,13 @@ Disc Harbor remembers your music between runs.
 
 ### Long play (LP2 / LP4)
 
-LP2 and LP4 are encoded with atracdenc, which comes with Disc Harbor on Windows and Linux. This section says which encoder is in use. **Use a different encoder program** lets you choose another atracdenc (**Browse...**), and **Use built-in** goes back to the included one.
+LP2 and LP4 are encoded with atracdenc, which comes with Disc Harbor on Windows, Linux and Mac. This section says which encoder is in use. **Use a different encoder program** lets you choose another atracdenc (**Browse...**), and **Use built-in** goes back to the included one.
 
 If no encoder is found, hover over the message for how to get one. On Windows, LP2/LP4 also needs Microsoft's free Visual C++ Redistributable (x86); a link appears if it's missing.
 
 ## Ripping CDs
 
-(Windows and Linux for now.) Where ripped CDs are saved (**Change...**), the **File names** pattern, the **Format** (FLAC or WAV), **Read every part of the CD twice to catch read errors**, **Also save the cover as a picture next to the tracks**, and **Eject the CD when ripping is done**. See [Ripping CDs](Ripping-CDs).
+Where ripped CDs are saved (**Change...**), the **File names** pattern, the **Format** (FLAC or WAV), **Read every part of the CD twice to catch read errors**, **Also save the cover as a picture next to the tracks**, and **Eject the CD when ripping is done**. See [Ripping CDs](Ripping-CDs).
 
 ## App and updates
 
@@ -49,7 +49,7 @@ Install Disc Harbor on this computer (Start menu and, if you like, desktop short
 
 - **Tell me when a new version of Disc Harbor is out**: looks at the Disc Harbor page on GitHub once a day. Nothing about you or your music is sent.
 - **Check now** looks straight away.
-- **Update to X...** opens the update window with **Update now** (Windows and Linux). See [Updates](Installing-and-updating#updates).
+- **Update to X...** opens the update window with **Update now** (Windows, Linux and Mac). See [Updates](Installing-and-updating#updates).
 
 ### Activity log
 

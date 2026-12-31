@@ -220,7 +220,7 @@ impl App {
     }
 
     fn settings_rip(&mut self, ui: &mut egui::Ui) {
-        Self::settings_heading(ui, if crate::cd::SUPPORTED { "Ripping CDs" } else { "Ripping CDs (Windows and Linux only for now)" }, true);
+        Self::settings_heading(ui, if crate::cd::SUPPORTED { "Ripping CDs" } else { "Ripping CDs (not on this system)" }, true);
         ui.label(
             RichText::new(
                 "The \"Add\" tab of My Music rips a music CD into your library, carrying on in the background while you browse and listen. Album and track titles are looked up on \

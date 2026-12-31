@@ -30,6 +30,8 @@ impl Source {
         match self {
             Source::Custom(p) => format!("your encoder program ({})", p.display()),
             Source::BuiltIn => format!("the built-in atracdenc {BUNDLED_VERSION}"),
+            // The one inside the Mac app (or next to the program) came with it.
+            Source::OnPath(p) if came_with_app(p) => format!("the built-in atracdenc {BUNDLED_VERSION}"),
             Source::OnPath(p) => format!("atracdenc found at {}", p.display()),
         }
     }
@@ -45,6 +47,12 @@ pub fn resolve(custom: &str) -> Option<Source> {
         return Some(Source::BuiltIn);
     }
     find_on_path().map(Source::OnPath)
+}
+
+/// The encoder sits in the app's own folder (it came in the download).
+fn came_with_app(p: &Path) -> bool {
+    let Some(here) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) else { return false };
+    p.parent().is_some_and(|d| d == here || d == here.join("../Resources"))
 }
 
 fn find_on_path() -> Option<PathBuf> {

@@ -113,7 +113,7 @@ pub enum NetMDError {
     #[error("could not find device")]
     UnknownDevice(DeviceId),
 
-    // Disc Harbor: say what the USB error was.
+    // Disc Harbor patch: say what the USB error was.
     #[error("usb connection error: {0}")]
     UsbError(#[from] Error),
 }

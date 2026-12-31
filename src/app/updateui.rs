@@ -211,6 +211,10 @@ impl App {
                  See what's new on the GitHub page."
             } else if cfg!(target_os = "windows") {
                 "Download it from the GitHub page and open the new copy. If Disc Harbor is installed on this computer, the new copy offers \"Update the installed copy\" to replace this one; your music and settings are kept."
+            } else if cfg!(target_os = "macos") {
+                "Download it from the GitHub page and drag it into Applications; your music and settings are kept. \
+                 (This copy is being run straight from the download, so macOS doesn't let it replace itself. \
+                 Once Disc Harbor is in Applications, Update now does it all.)"
             } else {
                 "Download it from the GitHub page and use it in place of this copy; your music and settings are kept."
             };

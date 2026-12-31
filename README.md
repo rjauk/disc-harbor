@@ -29,7 +29,7 @@ Get the file for your computer from the **[latest release](https://github.com/rj
 |---|---|---|
 | Windows 10 or 11 | `DiscHarbor-<version>-windows-x64.zip` | Everything works, LP2/LP4 encoder included |
 | Linux, 64-bit (Ubuntu 22.04 or newer, and similar) | `disc-harbor-<version>-linux-x86_64.tar.gz` | LP2/LP4 encoder included, Hi-MD writing new |
-| Mac, macOS 11 or newer (Apple silicon or Intel) | `DiscHarbor-<version>-macos.dmg` | LP2/LP4 needs atracdenc installed (see the Read me) |
+| Mac, macOS 11 or newer (Apple silicon or Intel) | `DiscHarbor-<version>-macos.dmg` | LP2/LP4 encoder included (from 0.1.13) |
 
 `SHA256SUMS.txt` on the same page lets you check a download arrived intact.
 
@@ -39,12 +39,12 @@ Get the file for your computer from the **[latest release](https://github.com/rj
 - **Name a disc from its album.** Got a disc of untitled tracks? Type the album, and Disc Harbor finds it on MusicBrainz, compares the editions with the disc's track lengths, picks the best fit (even when a song was split in two or tracks are missing), and lets you check the names before writing them.
 - **Label maker**: print a J-card for the case (cover, spine and track list, in four common styles) and stick-on labels for the disc itself (a main label with matching shutter and recess labels), all filled in from the disc (or from any album in My Music: right-click its name), with the cover found for you. Covers can fill the front or label whole, with nothing cut off. Every part can be changed; labels for several discs share an A4 or Letter page, printed or saved as a PDF.
 - **My Music**: browse your music by artist, album, cover art or as one list. Play it first, then drag it onto the disc. Music can live on a NAS: **Add network folder** takes its address (`smb://nas/music` or `\\nas\music`, with a user name and password if the share needs them) on Windows and Linux, and connects again after a restart.
-- **Rip CDs** to FLAC or WAV, named from MusicBrainz, with covers (Windows and Linux).
+- **Rip CDs** to FLAC or WAV, named from MusicBrainz, with covers (Windows, Linux and Mac).
 - **Record records and tapes** from a line-in or USB deck (or everything the computer plays; on Windows also one app's sound), cut into tracks at the gaps (or to the album's track lengths), and named, even by their sound (AcoustID). On Linux each input and connector (Line In, Microphone) is listed as the desktop's sound settings show it, with its input volume beside the level meter.
 - **Clean up your library**: fix garbled text and messy names, find albums and covers, merge duplicate artists, sort files into Artist \ Album folders, and tidy empty folders. Nothing changes until you press Apply, and everything can be undone. Duplicate copies, leftovers and tracks you delete aren't deleted straight away: they go to **Disc Harbor's Recycle Bin** (a `_Set aside by Disc Harbor` folder in your music folder, as network drives have no Recycle Bin of their own), and **Empty Recycle Bin** deletes them for good once you're sure.
 - **Edit tags**, one track or a whole album, with quick fixes for titles copied from file names, and mark compilations.
 - **Hi-MD discs** (Hi-MD recorders in Hi-MD mode): see what's on them, and on Windows and Linux write PCM, ATRAC3plus, LP2 and LP4 tracks to them (and MP3 files as they are), rename, move, group, delete and erase, and copy tracks back to the computer (Save to PC). This is done by Disc Harbor's Hi-MD writer, a small separate program included in every download (see [LICENSES.md](LICENSES.md)). Hi-MD writing is new, so try it first with a disc whose music you have elsewhere. Only newer Hi-MD recorders (from about 2005, such as the MZ-RH10, MZ-NH1 and MZ-RH1) play MP3; older ones like the MZ-NH700 list the tracks but can't play them.
-- **Updates**: Disc Harbor tells you when a new version is out. On Windows and Linux, **Update now** downloads it, checks it arrived intact and restarts into it, keeping your music and settings. It waits while music is being sent, recorded or ripped.
+- **Updates**: Disc Harbor tells you when a new version is out. **Update now** downloads it (Windows, Linux, and Mac from 0.1.13), checks it arrived intact and restarts into it, keeping your music and settings. It waits while music is being sent, recorded or ripped.
 
 | | |
 |---|---|
@@ -83,7 +83,7 @@ No recorder to hand? Press **Try demo disc** to try everything with a pretend on
 
 Select tracks (or a whole album) on the left, choose **SP** (best quality), **LP2** (2× the music) or **LP4** (4×) in the middle, and press **Send** or drag them onto the disc. The bar under the disc shows how much will fit. Rename tracks and the disc with **Rename**, or use **Name from album...** for discs recorded without titles.
 
-> LP2 and LP4 need the free *atracdenc* encoder. It comes with the Windows and Linux versions. On a Mac, install it (see the Read me) and Disc Harbor finds it by itself.
+> LP2 and LP4 need the free *atracdenc* encoder. It comes with the Windows, Linux and Mac versions.
 
 ### Recorders
 
