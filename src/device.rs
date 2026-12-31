@@ -245,8 +245,9 @@ pub enum Role {
 }
 
 /// A recorder's identity on USB: Windows' device instance id (it includes
-/// the USB port for recorders without a serial number), or bus and address
-/// elsewhere. Two recorders of the same model get different ones.
+/// the USB port for recorders without a serial number), the USB port on a
+/// Mac, or bus and address elsewhere. Two recorders of the same model get
+/// different ones.
 fn usb_key(info: &cross_usb::DeviceInfo) -> String {
     usb_key_from(&format!("{info:?}"))
 }
@@ -259,12 +260,46 @@ fn usb_key_from(dbg: &str) -> String {
             return rest[..end].replace("\\\\", "\\");
         }
     }
+    // A Mac gives a recorder a new address whenever it starts afresh (as it
+    // does after being let go of), but its location (the USB port) stays.
+    if let Some(start) = dbg.find("location_id: ") {
+        let loc: String = dbg[start + 13..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        if !loc.is_empty() {
+            return format!("USB port {loc}");
+        }
+    }
     let grab = |name: &str| -> String {
         dbg.find(name)
             .map(|s| dbg[s + name.len()..].chars().take_while(|c| c.is_ascii_digit()).collect())
             .unwrap_or_default()
     };
     format!("bus {} address {}", grab("bus_number: "), grab("device_address: "))
+}
+
+/// macOS has no driver for a Net MD recorder, so it leaves it "unconfigured":
+/// it shows on USB, but none of its parts (interfaces) can be used, and
+/// opening it fails. Choose its first configuration, as Web MiniDisc does,
+/// then wait for macOS to list its interfaces. True if it was needed.
+#[cfg(target_os = "macos")]
+fn configure_on_mac(key: &str) -> Result<bool, String> {
+    let find = || -> Option<nusb::DeviceInfo> {
+        nusb::list_devices().ok()?.find(|d| usb_key_from(&format!("{d:?}")) == key)
+    };
+    let Some(info) = find() else { return Ok(false) };
+    if info.interfaces().next().is_some() {
+        return Ok(false);
+    }
+    let dev = info.open().map_err(|e| format!("couldn't open it ({e})"))?;
+    let value = dev.configurations().next().map(|c| c.configuration_value()).unwrap_or(1);
+    dev.set_configuration(value).map_err(|e| format!("couldn't set configuration {value} ({e})"))?;
+    drop(dev);
+    for _ in 0..20 {
+        if find().is_some_and(|d| d.interfaces().next().is_some()) {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(true)
 }
 
 /// The Net MD recorders plugged in and usable now, as (identity, name).
@@ -672,6 +707,12 @@ impl Worker {
     /// Open the one recorder this worker looks after.
     fn open_recorder(&mut self, key: &str) {
         self.send(Ev::Searching);
+        #[cfg(target_os = "macos")]
+        match configure_on_mac(key) {
+            Ok(true) => crate::activity::info("Recorders", "Chose the recorder's USB configuration (macOS leaves it unset)"),
+            Ok(false) => {}
+            Err(e) => crate::activity::warn("Recorders", format!("Couldn't choose the recorder's USB configuration: {e}")),
+        }
         let found = block_on(cross_usb::get_device_list(DEVICE_IDS_CROSSUSB.to_vec()))
             .ok()
             .and_then(|mut list| list.find(|i| usb_key(i) == key));
@@ -701,8 +742,17 @@ impl Worker {
                 self.backend = Backend::None;
                 // Don't keep retrying (and repeating the message) every few seconds.
                 self.auto = false;
+                // The full chain of reasons, for the activity log.
+                crate::activity::warn("Recorders", format!("Opening {key} failed: {e:?}"));
+                let hint = if cfg!(target_os = "linux") {
+                    " On Linux, your user needs permission to use the device - see Help."
+                } else if cfg!(target_os = "macos") {
+                    " On a Mac, quit any other MiniDisc program (or a browser tab using Web MiniDisc) first."
+                } else {
+                    ""
+                };
                 self.send(Ev::NotFound(format!(
-                    "The recorder is plugged in but couldn't be opened ({e}). It may be in use by another program. Try unplugging it and plugging it back in, then press Connect. On Linux, your user needs permission to use the device - see Help."
+                    "The recorder is plugged in but couldn't be opened ({e}). It may be in use by another program. Try unplugging it and plugging it back in, then press Connect.{hint}"
                 )));
             }
         }
@@ -1732,6 +1782,13 @@ mod tests {
         assert_ne!(usb_key_from(&win("3")), usb_key_from(&win("4")));
         let linux = "DeviceInfo { device_info: DeviceInfo { bus_number: 1, device_address: 12, vendor_id: 0x054C } }";
         assert_eq!(usb_key_from(linux), "bus 1 address 12");
+        // On a Mac the address changes when the recorder starts afresh; the
+        // port (location) doesn't, so it's still the same recorder.
+        let mac = |addr: &str| {
+            format!("DeviceInfo {{ device_info: DeviceInfo {{ bus_number: 0, device_address: {addr}, vendor_id: 0x04DD, location_id: 0x01100000, registry_entry_id: 0x1000A2F3C, interfaces: [] }} }}")
+        };
+        assert_eq!(usb_key_from(&mac("3")), "USB port 0x01100000");
+        assert_eq!(usb_key_from(&mac("3")), usb_key_from(&mac("7")));
     }
 
     /// The session key is computed the way the minidisc library does it:

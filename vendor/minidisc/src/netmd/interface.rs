@@ -259,7 +259,8 @@ pub enum InterfaceError {
     #[error("could not parse data from a device")]
     QueryError(#[from] crate::netmd::query_utils::QueryError),
 
-    #[error("communication with the device failed")]
+    // Disc Harbor: say why.
+    #[error("communication with the device failed: {0}")]
     CommunicationError(#[from] crate::netmd::base::NetMDError),
 
     #[error("track {0} is in 2 groups")]

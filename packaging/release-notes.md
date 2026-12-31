@@ -1,12 +1,16 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.11
+## What's new in 0.1.12
+
+- **Net MD recorders connect on a Mac.** macOS leaves a recorder with no driver "unconfigured", so Disc Harbor could see it but not open it, and then kept opening a new tab for it every two seconds (a Sharp IM-DR400 on an M1 MacBook Air). Disc Harbor now chooses the recorder's USB configuration itself before connecting, as Web MiniDisc does, and recognises a recorder by its USB port on a Mac, so a recorder that restarts is no longer taken for a new one. If a recorder still can't be opened, the activity log now says exactly why (on every system).
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.12 is out (Windows and Linux). On a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
+
+## What was new in 0.1.11
 
 - **Disc labels fit better.** The usual disc label is now 70 × 66 mm (was 65 mm high), and its cut-out for the shutter and recess labels starts 23.5 mm from the top and ends 5 mm from the bottom. The shutter (26 × 18 mm) and recess (25 × 17 mm) labels are the same size as before. Labels saved with the old usual sizes move to the new ones; labels whose sizes you changed yourself are kept as they are.
 - **The user guide is up to date** with everything new in 0.1.10: editing and copying back Hi-MD discs, how long a recorder takes to appear, discs loading by themselves, disconnecting with several recorders, and what to do if a Hi-MD Walkman stays at "getting ready". See the [user guide](https://github.com/rjauk/disc-harbor/wiki).
 - **The Mac download is no longer left out when GitHub has no Mac free.** It's added to the release by itself once a Mac is available, sometimes a few hours later.
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.11 is out (Windows and Linux).
 
 ## What was new in 0.1.10
 
