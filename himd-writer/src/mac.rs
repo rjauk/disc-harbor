@@ -40,6 +40,9 @@ use std::time::{Duration, Instant};
 use crate::scsi::ScsiError;
 use crate::write::log;
 
+#[path = "mac_host.rs"]
+mod host;
+
 // ---------------------------------------------------------------------------
 // IOKit and CoreFoundation: only what's needed here.
 
@@ -1272,6 +1275,8 @@ struct Bot {
 enum Link {
     Library(nusb::Interface),
     Direct(OwnInterface),
+    /// Through Apple's IOUSBHost framework (the usual way from 0.1.20).
+    Host(host::HostDevice),
 }
 
 impl Bot {
@@ -1279,6 +1284,7 @@ impl Bot {
         let iface = match &self.link {
             Link::Library(i) => i,
             Link::Direct(d) => return d.write(self.ep_out, &data, timeout),
+            Link::Host(h) => return h.write(&data, timeout),
         };
         let mut q = iface.bulk_out_queue(self.ep_out);
         q.submit(data);
@@ -1296,6 +1302,7 @@ impl Bot {
         let iface = match &self.link {
             Link::Library(i) => i,
             Link::Direct(d) => return d.read(self.ep_in, len, timeout),
+            Link::Host(h) => return h.read(len, timeout),
         };
         let mut q = iface.bulk_in_queue(self.ep_in);
         q.submit(nusb::transfer::RequestBuffer::new(len));
@@ -1322,6 +1329,30 @@ impl Bot {
                     log(&format!("clearing endpoint {ep:#04x} failed: {r:#x}"));
                 }
             }
+            Link::Host(h) => {
+                if let Err(e) = h.clear(ep) {
+                    log(&format!("clearing endpoint {ep:#04x} failed: {e}"));
+                }
+            }
+        }
+    }
+
+    /// A fresh device usually reports "power on / reset" once; asking until
+    /// it's ready clears that.
+    fn settle(&mut self) {
+        for n in 1..=5 {
+            match self.exchange(&[0, 0, 0, 0, 0, 0], false, 0, &[], Duration::from_secs(10)) {
+                Ok((0, _)) => {
+                    log(&format!("test unit ready: good (try {n})"));
+                    break;
+                }
+                Ok(_) => {
+                    let s = self.sense();
+                    log(&format!("test unit ready: sense {:x}/{:02x}/{:02x} (try {n})", s[2] & 0x0f, s[12], s[13]));
+                }
+                Err(Fault::Late(e) | Fault::Broken(e)) => log(&format!("test unit ready: {e} (try {n})")),
+            }
+            std::thread::sleep(Duration::from_millis(300));
         }
     }
 
@@ -1345,6 +1376,11 @@ impl Bot {
                 let r = d.class_out(0xff, self.number as u16);
                 if r != 0 {
                     log(&format!("mass storage reset failed: {r:#x}"));
+                }
+            }
+            Link::Host(h) => {
+                if let Err(e) = h.class_out(0xff) {
+                    log(&format!("mass storage reset failed: {e}"));
                 }
             }
         }
@@ -1596,6 +1632,25 @@ struct Captured {
     location: u32,
     /// The captured device's registry entry (the new one, after re-enumerating).
     entry: u64,
+    /// Taken over through IOUSBHost (the bot's link holds the device).
+    host: bool,
+}
+
+/// After handing the recorder back: wait for macOS's drivers to take it
+/// again (so the disc mounts), or ask for it to be re-enumerated if they don't.
+fn back_to_macos(location: u32) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        if let Some(d) = usb_device_at(location) {
+            if !drivers_off(&d) {
+                log(&format!("macOS has the recorder again after {:.1} s: {}", start.elapsed().as_secs_f32(), drivers_of(&d)));
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    log("macOS's drivers didn't come back by themselves; asking for the recorder to be re-enumerated");
+    release_port(location);
 }
 
 /// Wait for the recorder to be free of macOS's drivers after asking for it
@@ -1735,13 +1790,46 @@ impl Captured {
         }
         unmount(whole).map_err(other)?;
         // From here on, a failure has to give the disc back.
-        let r = Self::capture(location, &dev);
+        let r = match Self::capture_host(location, &dev) {
+            Ok(Some(c)) => Ok(c),
+            Ok(None) => Self::capture(location, &dev),
+            Err(e) => {
+                back_to_macos(location);
+                Err(e)
+            }
+        };
         if r.is_err() {
             // Not captured (or given back already): ask for the disc to be mounted.
             let now = usb_device_at(location).and_then(|d| d.disk_below()).and_then(|d| whole_disk(&format!("/dev/{d}"))).unwrap_or(whole.to_string());
             run_diskutil(&["mountDisk", &format!("/dev/{now}")]);
         }
         r
+    }
+
+    /// Take the recorder over through Apple's IOUSBHost framework. Ok(None)
+    /// if that route couldn't even open the device (nothing was changed, so
+    /// the older route can be tried).
+    fn capture_host(location: u32, dev: &Service) -> Result<Option<Captured>, (Kind, String)> {
+        log(&format!("before taking it over (entry {:#x}): {}", dev.id(), drivers_of(dev)));
+        let t = Instant::now();
+        match host::HostDevice::take(dev) {
+            Ok(h) => {
+                log(&format!("taken over through IOUSBHost in {:.1} s", t.elapsed().as_secs_f32()));
+                let (number, ep_in, ep_out) = (h.number, h.ep_in, h.ep_out);
+                let mut bot = Bot { link: Link::Host(h), number, ep_in, ep_out, tag: 0 };
+                bot.settle();
+                let handle = Handle::new(dev).map_err(|e| (Kind::Other, e))?;
+                Ok(Some(Captured { bot: Some(bot), _device: None, handle, location, entry: dev.id(), host: true }))
+            }
+            Err((e, false)) => {
+                log(&format!("the IOUSBHost way isn't possible here ({e}); trying the older way"));
+                Ok(None)
+            }
+            Err((e, true)) => {
+                log(&format!("the IOUSBHost way failed: {e}"));
+                Err((Kind::Other, e))
+            }
+        }
     }
 
     fn capture(location: u32, dev: &Service) -> Result<Captured, (Kind, String)> {
@@ -1787,7 +1875,7 @@ impl Captured {
         if handle.location() != Some(location) {
             log(&format!("note: the device now says port {:?}", handle.location()));
         }
-        let mut cap = Captured { bot: None, _device: None, handle, location, entry: dev.id() };
+        let mut cap = Captured { bot: None, _device: None, handle, location, entry: dev.id(), host: false };
         if let Err(e) = cap.connect() {
             cap.give_back();
             return Err(other(e));
@@ -1922,22 +2010,7 @@ impl Captured {
             }
         };
         let mut bot = Bot { link, number, ep_in, ep_out, tag: 0 };
-        // A fresh device usually reports "power on / reset" once; asking
-        // until it's ready clears that.
-        for n in 1..=5 {
-            match bot.exchange(&[0, 0, 0, 0, 0, 0], false, 0, &[], Duration::from_secs(10)) {
-                Ok((0, _)) => {
-                    log(&format!("test unit ready: good (try {n})"));
-                    break;
-                }
-                Ok(_) => {
-                    let s = bot.sense();
-                    log(&format!("test unit ready: sense {:x}/{:02x}/{:02x} (try {n})", s[2] & 0x0f, s[12], s[13]));
-                }
-                Err(Fault::Late(e) | Fault::Broken(e)) => log(&format!("test unit ready: {e} (try {n})")),
-            }
-            std::thread::sleep(Duration::from_millis(300));
-        }
+        bot.settle();
         self.bot = Some(bot);
         self._device = Some(device);
         Ok(())
@@ -1947,6 +2020,11 @@ impl Captured {
     fn give_back(&mut self) {
         self.bot = None;
         self._device = None;
+        if self.host {
+            // Dropping the bot closed the IOUSBHost objects and surrendered the device.
+            back_to_macos(self.location);
+            return;
+        }
         if !self.handle.opened {
             log(&format!("opened the USB device again to give it back: {:#x}", self.handle.open()));
         }

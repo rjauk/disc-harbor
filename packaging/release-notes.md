@@ -1,11 +1,15 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.19
+## What's new in 0.1.20
+
+- **Hi-MD writing on a Mac: a new way of reaching the recorder.** The USB helper now takes the recorder over with Apple's newer USB toolkit (IOUSBHost) instead of the older one that macOS 26 kept refusing. The new toolkit can set the recorder up so that macOS's own storage driver isn't allowed back on it, which is what defeated the last attempts, and it then opens the recorder's connection for Disc Harbor alone. If that toolkit can't open the recorder at all, the helper falls back to the old way. Every step goes into the Hi-MD log as before, and afterwards the helper waits for macOS to take the recorder back so the disc mounts again.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.20 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
+
+## What was new in 0.1.19
 
 - **Hi-MD writing on a Mac: holding on to the recorder.** The 0.1.18 log showed macOS refusing at the very first step of opening the recorder's data connection. Disc Harbor's helper asked macOS to take the recorder over, then closed the connection it had asked through, which most likely ended the take-over straight away. The helper now keeps that connection open for the whole job and carries on through it.
 - **No more "Disk Not Ejected Properly" from a failed attempt.** In 0.1.18, when the helper set the recorder up afresh, macOS's own storage driver grabbed it again, and the disc briefly appeared and vanished, which made macOS show that warning. If macOS's driver comes back now, the helper stops there and gives the recorder back properly.
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.19 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
 
 ## What was new in 0.1.18
 
