@@ -356,6 +356,19 @@ fn drivers_of(dev: &Service) -> String {
     }
 }
 
+/// True when no macOS driver holds the device or any of its interfaces: no
+/// device-level driver (such as AppleUSBHostCompositeDevice) and nothing
+/// below an interface (such as IOUSBMassStorageInterfaceNub). Programs'
+/// connections ("user clients") don't count.
+fn drivers_off(dev: &Service) -> bool {
+    let driver = |c: &Service| !class_of(c.0).contains("UserClient");
+    let interface = |c: &Service| {
+        let k = class_of(c.0);
+        k.contains("USBHostInterface") || k == "IOUSBInterface"
+    };
+    children(dev.0).iter().filter(|c| driver(c)).all(|c| interface(c) && !children(c.0).iter().any(driver))
+}
+
 // ---------------------------------------------------------------------------
 // Which disk and which recorder the disc is on (the writer, with the disc mounted).
 
@@ -1284,6 +1297,15 @@ impl Handle {
         r
     }
 
+    /// Stop holding the device open (it stays usable for re-enumerating).
+    fn close(&mut self) {
+        if self.opened {
+            let r = unsafe { (self.vt().close)(self.this()) };
+            log(&format!("let go of the USB device: {r:#x}"));
+            self.opened = false;
+        }
+    }
+
     fn location(&self) -> Option<u32> {
         let mut l = 0u32;
         (unsafe { (self.vt().get_location_id)(self.this(), &mut l) } == 0).then_some(l)
@@ -1334,26 +1356,60 @@ struct Captured {
     entry: u64,
 }
 
-/// Wait for the recorder to come back on its port after re-enumerating: a
-/// new registry entry (the old one can linger for a while as it goes), and
-/// then for the old one to be gone. Notes what's on the port each second.
-/// None if no new entry appears in time.
-fn wait_for_new(location: u32, old: u64, limit: Duration) -> Option<Service> {
+/// Wait for the recorder to be free of macOS's drivers after asking for it
+/// to be re-enumerated and captured. Depending on the macOS version it
+/// either comes back as a new registry entry (the old one can linger for a
+/// while as it goes), or stays as the same entry with its drivers taken off
+/// (seen on macOS 26). Notes what's on the port each second. None if
+/// neither happens in time.
+fn wait_for_capture(location: u32, old: u64, limit: Duration) -> Option<Service> {
     let start = Instant::now();
     let mut went = false;
     let mut said = 0u64;
+    // The same entry counts as captured once its drivers have stayed off for
+    // a moment (not just between one driver going and the next arriving).
+    let mut free_since: Option<Instant> = None;
     while start.elapsed() < limit {
         let all = usb_devices_at(location);
         let ids: Vec<u64> = all.iter().map(|s| s.id()).collect();
         let secs = start.elapsed().as_secs();
         if secs >= said {
             said = secs + 1;
-            log(&format!("  {:.1} s: entries on the port {:x?} (old {old:#x})", start.elapsed().as_secs_f32(), ids));
+            let what: Vec<String> = all.iter().map(|s| format!("{:#x}: {}", s.id(), drivers_of(s))).collect();
+            log(&format!("  {:.1} s: on the port {what:?} (old {old:#x})", start.elapsed().as_secs_f32()));
         }
         if all.is_empty() {
             went = true;
         }
         let old_there = ids.contains(&old);
+        let in_place = match all.iter().find(|s| s.id() == old) {
+            Some(s) if drivers_off(s) => {
+                let since = *free_since.get_or_insert_with(|| {
+                    log(&format!("  {:.1} s: macOS's drivers are off entry {old:#x}", start.elapsed().as_secs_f32()));
+                    Instant::now()
+                });
+                let newer = ids.iter().any(|&i| i != old);
+                if !newer && since.elapsed() > Duration::from_millis(1500) {
+                    log(&format!(
+                        "captured in place after {:.1} s: same entry {old:#x}, no macOS driver on it ({})",
+                        start.elapsed().as_secs_f32(),
+                        drivers_of(s)
+                    ));
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => {
+                if free_since.take().is_some() {
+                    log(&format!("  {:.1} s: a driver is back on entry {old:#x}", start.elapsed().as_secs_f32()));
+                }
+                false
+            }
+        };
+        if in_place {
+            return all.into_iter().find(|s| s.id() == old);
+        }
         if let Some(s) = all.into_iter().filter(|s| s.id() != old).max_by_key(|s| s.id()) {
             // A fresh entry: give the old one a moment to finish going.
             if !old_there || start.elapsed() > Duration::from_secs(8) {
@@ -1369,6 +1425,26 @@ fn wait_for_new(location: u32, old: u64, limit: Duration) -> Option<Service> {
         std::thread::sleep(Duration::from_millis(50));
     }
     None
+}
+
+/// Give whatever is on the port back to macOS (so its drivers attach and the
+/// disc mounts), when a take-over went wrong part way.
+fn release_port(location: u32) {
+    let Some(dev) = usb_device_at(location) else {
+        log("nothing on the port to give back");
+        return;
+    };
+    match Handle::new(&dev) {
+        Ok(mut h) => {
+            let o = h.open();
+            let r = h.re_enumerate(RELEASE);
+            log(&format!("gave entry {:#x} back to macOS: open {o:#x}, release {r:#x}", dev.id()));
+            if r != 0 {
+                log(&format!("re-enumerated it instead: {:#x}", h.re_enumerate(0)));
+            }
+        }
+        Err(e) => log(&format!("couldn't give the recorder back: {e} (unplugging the recorder gives it back)")),
+    }
 }
 
 /// Unmount every volume of the disc's disk (asking nicely, then insisting:
@@ -1443,11 +1519,12 @@ impl Captured {
         if r != 0 {
             return Err(other(format!("macOS wouldn't hand the recorder over ({r:#x})")));
         }
-        let Some(dev) = wait_for_new(location, old, Duration::from_secs(20)) else {
-            log(&format!("no new entry appeared; what's there now: {:?}", usb_devices_at(location).iter().map(|s| format!("{:#x}: {}", s.id(), drivers_of(s))).collect::<Vec<_>>()));
-            return Err(other("macOS didn't hand the recorder over (it didn't re-enumerate). Unplug the recorder, plug it back in and try again".into()));
+        let Some(dev) = wait_for_capture(location, old, Duration::from_secs(20)) else {
+            log(&format!("macOS's drivers stayed on; what's there now: {:?}", usb_devices_at(location).iter().map(|s| format!("{:#x}: {}", s.id(), drivers_of(s))).collect::<Vec<_>>()));
+            release_port(location);
+            return Err(other("macOS didn't hand the recorder over (its drivers stayed on it). Unplug the recorder, plug it back in and try again".into()));
         };
-        log(&format!("back after {:.1} s as entry {:#x}: {}", t.elapsed().as_secs_f32(), dev.id(), drivers_of(&dev)));
+        log(&format!("free after {:.1} s as entry {:#x}: {}", t.elapsed().as_secs_f32(), dev.id(), drivers_of(&dev)));
         let mut handle = Handle::new(&dev).map_err(other)?;
         let o = handle.open();
         log(&format!("opened the captured device: {o:#x}"));
@@ -1473,6 +1550,12 @@ impl Captured {
                     let now: Vec<String> = usb_devices_at(self.location).iter().map(|s| format!("{:#x}: {}", s.id(), drivers_of(s))).collect();
                     log(&format!("connecting, round {round}: {e}; entries on the port now: {now:?}"));
                     last = e;
+                    // Holding the whole device open may stop the interface
+                    // being opened on some macOS versions: let go of it and
+                    // let the USB library open it itself next time.
+                    if round == 1 {
+                        self.handle.close();
+                    }
                     // If a newer entry has turned up, use that one next time.
                     if let Some(newest) = usb_device_at(self.location) {
                         if newest.id() != self.entry {
@@ -1542,6 +1625,9 @@ impl Captured {
             std::thread::sleep(Duration::from_millis(150));
         };
         let mut tries = 0;
+        if let Some(s) = usb_devices_at(self.location).iter().find(|s| s.id() == self.entry) {
+            log(&format!("claiming interface {number} of entry {:#x} ({})", self.entry, drivers_of(s)));
+        }
         let iface = loop {
             match device.claim_interface(number) {
                 Ok(i) => break i,
@@ -1579,6 +1665,9 @@ impl Captured {
     fn give_back(&mut self) {
         self.bot = None;
         self._device = None;
+        if !self.handle.opened {
+            log(&format!("opened the USB device again to give it back: {:#x}", self.handle.open()));
+        }
         let r = self.handle.re_enumerate(RELEASE);
         log(&format!("gave the recorder back to macOS: {r:#x}"));
         if r != 0 {

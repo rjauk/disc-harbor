@@ -1,12 +1,17 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.16
+## What's new in 0.1.17
+
+- **Hi-MD writing on a Mac: taking the recorder over, third try.** The 0.1.16 log showed what macOS 26 really does when Disc Harbor's helper takes the recorder over: the recorder stays the same USB device and macOS simply takes its own drivers off it. 0.1.16 was waiting for a new device that never came, and gave up with "macOS didn't hand the recorder over (it didn't re-enumerate)". The helper now also accepts the recorder once macOS's drivers have stayed off it for a moment, then connects to it. If connecting fails, it tries again after letting go of the device, in case holding the device stops its interface from being opened.
+- **The disc comes back after a failed take-over.** In 0.1.16, when the take-over failed, the recorder was left without its drivers, so the disc never mounted again until the recorder was unplugged. Now the helper always gives the recorder back to macOS.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.17 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
+
+## What was new in 0.1.16
 
 - **Hi-MD writing on a Mac: taking the recorder over, second try.** In 0.1.15, LP2, LP4, ATRAC3plus and PCM still failed on a Mac with "Couldn't claim the recorder's interface" (MP3 was fine, because MP3 doesn't need the recorder's commands). macOS swaps the recorder for a fresh USB entry when Disc Harbor's helper takes it over, and the helper went on using the old entry, which was on its way out. Now it waits for the new one (up to 20 seconds) and uses that, tries again with whatever is newest if the first go fails, and notes in the Hi-MD log which entries were on the port and which macOS drivers were attached, so any remaining problem can be pinned down.
 - **Less seeking on a Mac while writing Hi-MD.** Each time the helper gives the recorder back, macOS mounts the disc afresh, and Spotlight and the file-events log used to read through it again. That was the repeated seeking you could hear. Disc Harbor now puts macOS's two standard "leave this disc alone" marker files on the disc (the recorder ignores them).
 - **The same dark look everywhere.** On a computer set to Light mode (usual on a Mac), some windows such as Help, text boxes and faint text came out in a light style among the dark panels, with little contrast. Disc Harbor now always uses its own dark colours, whatever the computer's setting.
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.16 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
 
 ## What was new in 0.1.15
 

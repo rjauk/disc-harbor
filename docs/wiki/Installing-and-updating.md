@@ -43,7 +43,7 @@ The encoder uses the libsndfile library, which almost every Linux desktop alread
 
 MiniDisc recorders need no driver on a Mac. LP2 and LP4 use the free [atracdenc](https://github.com/dcherednik/atracdenc) encoder, which comes inside the Mac app from version 0.1.13, so there's nothing to install (before that it had to be installed separately).
 
-Not on a Mac: recording another app's sound. Writing PCM and ATRAC to Hi-MD discs works on a Mac from version 0.1.16 (macOS asks for an administrator's password for it; see [Hi-MD discs](Hi-MD-discs#sending)).
+Not on a Mac: recording another app's sound. Writing PCM and ATRAC to Hi-MD discs works on a Mac from version 0.1.17 (macOS asks for an administrator's password for it; see [Hi-MD discs](Hi-MD-discs#sending)).
 
 **Uninstalling:** drag Disc Harbor from Applications to the Bin. Your music is never touched.
 
