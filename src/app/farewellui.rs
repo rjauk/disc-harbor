@@ -174,7 +174,7 @@ impl App {
         // With more than one card, each says which recorder it's about.
         let title = if self.farewells.len() > 1 { format!("{title}: {}", f.name) } else { title.to_string() };
         let target = f.target.clone();
-        egui::Window::new(RichText::new(title).strong())
+        let shown = egui::Window::new(RichText::new(title).strong())
             .id(egui::Id::unique(("farewell", format!("{target:?}"))))
             .collapsible(false)
             .resizable(false)
@@ -304,6 +304,7 @@ impl App {
                     }
                 });
             });
+        glass::title_icon(ctx, &shown, Icon::Plug, GREEN);
         if close {
             self.farewells.retain(|f| f.target != target);
         }

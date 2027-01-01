@@ -207,7 +207,7 @@ impl App {
         let Some((paths, title, what)) = &self.delete.ask else { return };
         let (mut go, mut cancel, mut open) = (false, false, true);
         let folder = paths.first().map(|p| folder(p).display().to_string()).unwrap_or_default();
-        egui::Window::new(title.as_str())
+        let shown = egui::Window::new(title.as_str())
             .id(egui::Id::unique("delete-ask"))
             .collapsible(false)
             .resizable(false)
@@ -215,8 +215,12 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(RichText::new(format!("Delete {what}?")).strong());
-                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    glass::badge(ui, Icon::Delete, 40.0, RED);
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("Delete {what}?")).size(15.0).strong());
+                });
+                ui.add_space(6.0);
                 ui.label(format!(
                     "{} moved out of My Music into Disc Harbor's Recycle Bin (the \"{}\" folder in your music folder). Nothing is lost: Clean up library › Undo last clean-up puts {} back, and Clean up library › Empty Recycle Bin deletes them for good when you're sure.",
                     if paths.len() == 1 { "The file is" } else { "The files are" },
@@ -227,14 +231,15 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(folder).size(11.0).color(DIM)).truncate());
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new(format!("🗑 {title}")).strong().color(egui::Color32::WHITE)).fill(RED.gamma_multiply(0.75))).clicked() {
+                    if ui.add(ibtn(Icon::Delete, RichText::new(title.as_str()).strong()).fill(RED.gamma_multiply(0.85)).color(egui::Color32::WHITE)).clicked() {
                         go = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.add(ibtn(Icon::Close, "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
             });
+        glass::title_icon(ctx, &shown, Icon::Delete, RED);
         if go {
             if let Some((paths, _, _)) = self.delete.ask.take() {
                 self.start_delete(paths);

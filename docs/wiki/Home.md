@@ -8,13 +8,19 @@ Disc Harbor is a free music manager for MiniDisc recorders. It sends your music 
 
 ## The main window
 
+Disc Harbor's window is made of frosted-glass panels over a softly lit background. Every button has an icon, so the same picture always means the same thing: a pencil renames, a bin deletes, a paper plane sends, a folder opens a folder. Point at any button for a short explanation.
+
 | Part | What it's for |
 |---|---|
-| **My Music** (left) | Your music library: browse it, search it, listen to it, and add music, CDs and recordings. |
-| **Middle column** | Choose the **record mode** (SP, LP2, LP4, or the Hi-MD formats), turn **Gapless albums** on or off, and press **Send**. It shows how much the selected music needs and how much space is left. |
-| **Recorder** (right) | One tab per connected recorder: the disc's title, tracks, groups and free space, with buttons to play, rename, move, group, delete, copy back and erase (Net MD and Hi-MD alike). |
-| **Log** (bottom) | Recorders connecting, errors and other news. **Copy** puts it on the clipboard for a bug report. **Hide** folds it to one line for more room (it starts folded on a short screen, such as a laptop's): the latest news stays on that line, new errors show there in red with a count, and clicking it (or **Show log**) opens the whole log again. |
-| **Top right** | **Settings** (in tabs: My Music, Sending to disc, Ripping CDs, App and updates), **Help** (in tabs: Getting started, What it can do, Hi-MD discs, Problems and support, each linking to the pages of this guide), and "Update available" when a new version is out. |
+| **My Music** (left panel, music-note badge) | Your music library: browse it, search it, listen to it, and add music, CDs and recordings. |
+| **Middle column** | The music-to-disc emblem (its arrows run while recording), the **record mode** (SP, LP2, LP4, or the Hi-MD formats), **Gapless albums**, and the big **Send** button. It shows how much the selected music needs and how much space is left. |
+| **Recorder** (right panel) | One tab per connected recorder: the disc's title, tracks, groups and free space, with buttons to play, rename, move (the ↑ and ↓ arrows), group, delete, copy back and erase (Net MD and Hi-MD alike). With no recorder, a picture of Disc Harbor's recorder and the buttons to look for one or try the demo disc. |
+| **Log** (bottom panel) | Recorders connecting, errors and other news. **Copy** puts it on the clipboard for a bug report. **Hide** folds it to one line for more room (it starts folded on a short screen, such as a laptop's): the latest news stays on that line, new errors show there in red with a count, and clicking it (or **Show log**) opens the whole log again. |
+| **Top right** | The status light (green when a recorder is ready, amber while one is busy), the **gear** button for [Settings](Settings), the **?** button for Help (Getting started, What it can do, Hi-MD discs, Problems and support, each linking to the pages of this guide), and "Update available" when a new version is out. |
+
+| Settings | Help |
+|---|---|
+| ![Settings, with each group of settings in its own card](images/settings.png) | ![Help: getting started, with numbered steps](images/help.png) |
 
 ## Start here
 

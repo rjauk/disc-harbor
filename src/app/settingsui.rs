@@ -26,6 +26,15 @@ impl SettingsTab {
         }
     }
 
+    fn icon(self) -> Icon {
+        match self {
+            SettingsTab::Music => Icon::Music,
+            SettingsTab::Disc => Icon::Send,
+            SettingsTab::Rip => Icon::Cd,
+            SettingsTab::App => Icon::Update,
+        }
+    }
+
     fn about(self) -> &'static str {
         match self {
             SettingsTab::Music => "Your music folders, and the saved list of your music",
@@ -54,30 +63,32 @@ impl App {
         let mut open = true;
         // Taller than a small window, so a tab scrolls; every tab the same
         // height, so the window doesn't jump about between them.
-        let room = (ctx.content_rect().height() - 170.0).max(200.0);
-        let body_h = room.min(430.0);
+        let room = (ctx.content_rect().height() - 250.0).max(200.0);
+        let body_h = room.min(440.0);
         egui::Window::new("Settings")
-            .open(&mut open)
+            .title_bar(false)
+            .frame(glass::modal_frame())
             .collapsible(false)
             .resizable(false)
-            .default_width(560.0)
+            .default_width(620.0)
             .pivot(Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
-            ui.set_width(560.0);
-            ui.horizontal(|ui| {
-                for t in SettingsTab::ALL {
-                    let sel = self.settings_tab == t;
-                    let text = RichText::new(t.name()).size(14.5).strong();
-                    if ui.selectable_label(sel, if sel { text.color(Color32::WHITE) } else { text }).on_hover_text(t.about()).clicked() {
-                        self.settings_tab = t;
-                    }
-                }
-            });
+            ui.set_width(620.0);
+            if glass::screen_header(ui, Icon::Settings, "Settings", "Choose how Disc Harbor looks after your music and your discs", ACCENT) {
+                open = false;
+            }
+            ui.add_space(12.0);
+            let tabs: Vec<(SettingsTab, Icon, &str, &str)> = SettingsTab::ALL.iter().map(|t| (*t, t.icon(), t.name(), t.about())).collect();
+            if let Some(t) = glass::tab_strip(ui, &tabs, self.settings_tab) {
+                self.settings_tab = t;
+            }
+            ui.add_space(4.0);
             ui.label(RichText::new(self.settings_tab.about()).size(11.5).color(DIM));
-            ui.separator();
+            ui.add_space(6.0);
             egui::ScrollArea::vertical().id_salt(("settings", self.settings_tab as u8)).max_height(body_h).min_scrolled_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_min_height(body_h);
+                ui.set_width(ui.available_width() - 10.0);
                 match self.settings_tab {
                     SettingsTab::Music => self.settings_music(ui),
                     SettingsTab::Disc => self.settings_disc(ui),
@@ -90,25 +101,26 @@ impl App {
                 }
             });
         });
+        // Escape closes it too.
+        if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.install.open && !self.update.open {
+            open = false;
+        }
         self.show_settings = open;
     }
 
-    /// A heading inside a tab, with room above it after the first.
-    fn settings_heading(ui: &mut egui::Ui, text: &str, first: bool) {
-        if !first {
-            ui.add_space(10.0);
-        }
-        ui.label(RichText::new(text).strong());
-        ui.add_space(2.0);
+    fn settings_music(&mut self, ui: &mut egui::Ui) {
+        glass::section(ui, Icon::Folder, "Music folders", ACCENT, |ui| self.settings_folders(ui));
+        glass::section(ui, Icon::List, "Saved library", ACCENT, |ui| self.settings_saved(ui));
     }
 
-    fn settings_music(&mut self, ui: &mut egui::Ui) {
-        Self::settings_heading(ui, "Music folders", true);
+    fn settings_folders(&mut self, ui: &mut egui::Ui) {
         let mut remove = None;
         for (i, f) in self.settings.folders.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(f.display().to_string());
-                if ui.small_button("Remove").clicked() {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                Icon::Folder.paint(ui.painter(), r, DIM);
+                ui.label(RichText::new(f.display().to_string()).color(TEXT));
+                if ui.add(ibtn(Icon::Close, "Remove").small()).on_hover_text("Stop showing this folder's music in My Music (no files are touched)").clicked() {
                     remove = Some(i);
                 }
             });
@@ -125,7 +137,7 @@ impl App {
         if !self.settings.files.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Plus {} single file(s) added by hand.", self.settings.files.len())).color(DIM));
-                if ui.small_button("Remove them").clicked() {
+                if ui.add(ibtn(Icon::Close, "Remove them").small()).clicked() {
                     self.settings.files.clear();
                     self.settings.save();
                     let ctx = ui.ctx().clone();
@@ -133,8 +145,9 @@ impl App {
                 }
             });
         }
+    }
 
-        Self::settings_heading(ui, "Saved library", false);
+    fn settings_saved(&mut self, ui: &mut egui::Ui) {
         ui.label(
             RichText::new(
                 "The app remembers your music between runs, so it opens with the list ready without reading your folders. \
@@ -165,7 +178,7 @@ impl App {
             let n = self.library.iter().filter(|t| t.path.is_some()).count();
             ui.label(RichText::new(format!("{n} tracks saved")).color(TEXT));
             if ui
-                .add_enabled(!self.scanning, egui::Button::new("Re-read all music"))
+                .add_enabled(!self.scanning, ibtn(Icon::Refresh, "Re-read all music").small())
                 .on_hover_text("Forget the saved library and read every file's tags again")
                 .clicked()
             {
@@ -176,12 +189,18 @@ impl App {
     }
 
     fn settings_disc(&mut self, ui: &mut egui::Ui) {
-        Self::settings_heading(ui, "Track titles", true);
-        if ui.checkbox(&mut self.settings.title_with_artist, "Title tracks as \"Artist - Title\"").changed() {
-            self.settings.save();
+        glass::section(ui, Icon::Label, "Track titles", ACCENT, |ui| {
+            if ui.checkbox(&mut self.settings.title_with_artist, "Title tracks as \"Artist - Title\"").changed() {
+                self.settings.save();
+            }
+        });
+        glass::section(ui, Icon::Clock, "Long play (LP2 / LP4)", ACCENT, |ui| self.settings_encoder(ui));
+        if cfg!(target_os = "macos") {
+            glass::section(ui, Icon::Sparkle, "Experiment: Hi-MD Direct USB (Mac)", AMBER, |ui| self.mac_direct_usb_setting(ui));
         }
+    }
 
-        Self::settings_heading(ui, "Long play (LP2 / LP4)", false);
+    fn settings_encoder(&mut self, ui: &mut egui::Ui) {
         ui.label(
             RichText::new(
                 "LP2 and LP4 fit 2x or 4x more music on a disc. Disc Harbor encodes them with atracdenc, a free open-source \
@@ -206,25 +225,21 @@ impl App {
             if ui.add(egui::TextEdit::singleline(&mut self.settings.encoder_path).hint_text(hint).desired_width(280.0)).changed() {
                 self.settings.save();
             }
-            if ui.button("Browse...").clicked() {
+            if ui.add(ibtn(Icon::Folder, "Browse...").small()).clicked() {
                 if let Some(f) = rfd::FileDialog::new().set_title("Choose an atracdenc program").pick_file() {
                     self.settings.encoder_path = f.display().to_string();
                     self.settings.save();
                 }
             }
-            if !self.settings.encoder_path.is_empty() && ui.button("Use built-in").clicked() {
+            if !self.settings.encoder_path.is_empty() && ui.add(ibtn(Icon::Refresh, "Use built-in").small()).clicked() {
                 self.settings.encoder_path.clear();
                 self.settings.save();
             }
         });
-        if cfg!(target_os = "macos") {
-            self.mac_direct_usb_setting(ui);
-        }
     }
 
     /// Mac only: the Direct USB experiment for Hi-MD writing.
     fn mac_direct_usb_setting(&mut self, ui: &mut egui::Ui) {
-        Self::settings_heading(ui, "Experiment: Hi-MD Direct USB (Mac)", false);
         ui.add(
             egui::Label::new(
                 RichText::new(
@@ -255,21 +270,30 @@ impl App {
     }
 
     fn settings_rip(&mut self, ui: &mut egui::Ui) {
-        Self::settings_heading(ui, if crate::cd::SUPPORTED { "Ripping CDs" } else { "Ripping CDs (not on this system)" }, true);
-        ui.label(
-            RichText::new(
-                "The \"Add\" tab of My Music rips a music CD into your library, carrying on in the background while you browse and listen. Album and track titles are looked up on \
-                 MusicBrainz, a free online music database, and covers come from the Cover Art Archive. Only the \
-                 CD's track layout is sent, nothing about you.",
-            )
-            .size(12.0)
-            .color(DIM),
-        );
-        Self::settings_heading(ui, "Where they go", false);
+        let title = if crate::cd::SUPPORTED { "Ripping CDs" } else { "Ripping CDs (not on this system)" };
+        glass::section(ui, Icon::Cd, title, ACCENT, |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "The \"Add\" tab of My Music rips a music CD into your library, carrying on in the background while you browse and listen. Album and track titles are looked up on \
+                         MusicBrainz, a free online music database, and covers come from the Cover Art Archive. Only the \
+                         CD's track layout is sent, nothing about you.",
+                    )
+                    .size(12.0)
+                    .color(DIM),
+                )
+                .wrap(),
+            );
+        });
+        glass::section(ui, Icon::Folder, "Where they go", ACCENT, |ui| self.settings_rip_where(ui));
+        glass::section(ui, Icon::Wave, "How they're ripped", ACCENT, |ui| self.settings_rip_how(ui));
+    }
+
+    fn settings_rip_where(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Save ripped CDs in").color(TEXT));
             ui.label(RichText::new(self.settings.rip_root().display().to_string()).color(DIM));
-            if ui.small_button("Change...").clicked() {
+            if ui.add(ibtn(Icon::Folder, "Change...").small()).clicked() {
                 if let Some(dir) = rfd::FileDialog::new().set_title("Where should ripped CDs go?").pick_folder() {
                     self.settings.rip_folder = Some(dir);
                     self.settings.save();
@@ -286,7 +310,9 @@ impl App {
                 self.settings.save();
             }
         });
-        Self::settings_heading(ui, "How they're ripped", false);
+    }
+
+    fn settings_rip_how(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Format").color(TEXT));
@@ -304,7 +330,6 @@ impl App {
     /// What the activity log file records, and where it is.
     fn activity_settings(&mut self, ui: &mut egui::Ui) {
         use crate::activity::Level;
-        Self::settings_heading(ui, "Activity log", false);
         ui.add(
             egui::Label::new(
                 RichText::new(
@@ -334,31 +359,30 @@ impl App {
         }
         ui.horizontal(|ui| {
             if let Some(dir) = crate::activity::dir() {
-                if ui.button("Open the log folder").on_hover_text(dir.display().to_string()).clicked() {
+                if ui.add(ibtn(Icon::Folder, "Open the log folder").small()).on_hover_text(dir.display().to_string()).clicked() {
                     let _ = std::fs::create_dir_all(&dir);
                     crate::himd::open_in_file_browser(&dir);
                 }
             }
             if let Some(f) = crate::activity::current_file() {
-                ui.label(RichText::new(f.display().to_string()).size(11.0).color(DIM));
+                ui.add(egui::Label::new(RichText::new(f.display().to_string()).size(11.0).color(DIM)).truncate());
             }
         });
-        ui.add_space(10.0);
     }
 
     fn settings_app(&mut self, ui: &mut egui::Ui) {
         if cfg!(target_os = "windows") {
-            self.install_settings(ui);
-            ui.add_space(10.0);
+            glass::section(ui, Icon::Download, "This computer", ACCENT, |ui| self.install_settings(ui));
         }
-        self.update_settings(ui);
-        self.activity_settings(ui);
-        Self::settings_heading(ui, "Support Disc Harbor", false);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Disc Harbor {} is free. If you'd like to support it:", env!("CARGO_PKG_VERSION"))).color(DIM));
-            if ui.small_button("Buy me a coffee").on_hover_text(COFFEE_URL).clicked() {
-                crate::install::open_web(COFFEE_URL);
-            }
+        glass::section(ui, Icon::Update, "Updates", GREEN, |ui| self.update_settings(ui));
+        glass::section(ui, Icon::File, "Activity log", ACCENT, |ui| self.activity_settings(ui));
+        glass::section(ui, Icon::Heart, "Support Disc Harbor", RED, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Disc Harbor {} is free. If you'd like to support it:", env!("CARGO_PKG_VERSION"))).color(DIM));
+                if ui.add(ibtn(Icon::Heart, "Buy me a coffee").small()).on_hover_text(COFFEE_URL).clicked() {
+                    crate::install::open_web(COFFEE_URL);
+                }
+            });
         });
     }
 }

@@ -359,7 +359,7 @@ impl App {
         let mut open = true;
         let mut write = false;
         let mut close = false;
-        egui::Window::new("Name the disc from an album")
+        let shown = egui::Window::new("Name the disc from an album")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -455,6 +455,7 @@ impl App {
                     }
                 });
             });
+        glass::title_icon(ctx, &shown, Icon::Magic, ACCENT);
         if write {
             let (dt, tracks) = self.namer_changes();
             if self.himd_active() {

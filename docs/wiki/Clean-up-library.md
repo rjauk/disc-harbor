@@ -6,17 +6,17 @@
 
 ## Using it
 
-1. Choose what to look for:
-   - **Check artist spellings on MusicBrainz**
-   - **Find missing albums on MusicBrainz** (about one a second, so this takes a while)
-   - **Find missing album covers**
-   - **Look for empty folders**
-   - **Suggest sorting into Artist \ Album folders**
-2. Press **Scan** (or **Scan again**). The suggestions are listed by kind on the left; click a kind to see its suggestions and what it does.
-3. Tick the fixes you want. Some are ticked for you; the ones that need a check aren't.
+1. Choose what to look for under **Look for**: click a tile to turn it on (it lights up blue with a tick) or off.
+   - **Artist spellings**: checked on MusicBrainz
+   - **Missing albums**: found on MusicBrainz (about one a second, so this takes a while)
+   - **Album covers**: from the Cover Art Archive
+   - **Empty folders**
+   - **Sort into folders**: Artist \ Album \ 01 - Title (off until you choose it)
+2. Press **Scan library** (or **Scan again**). Before the first scan the window shows the three steps: Scan, Tick what you want, Apply. The suggestions are then listed by kind under **Found** on the left, each with its icon and how many are ticked; click a kind to see its suggestions and what it does.
+3. Tick the fixes you want. Some are ticked for you; the ones that need a check aren't. The tick box beside a kind ticks or unticks all of them.
 4. Press **Apply N fixes**. Tags are changed first, then duplicates, moves and empty folders. Each changed file is checked on a copy before it replaces the original.
 
-**Undo last clean-up** puts back every change the last clean-up made. **Open the clean-up logs** shows the record of each clean-up.
+**Undo last clean-up** puts back every change the last clean-up made. **Clean-up logs** shows the record of each clean-up.
 
 ## What it suggests
 

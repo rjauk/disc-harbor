@@ -1,13 +1,15 @@
 # Settings
 
-Open **Settings** at the top right. Changes are saved as you make them. The settings are on four tabs:
+Open **Settings** with the **gear** button at the top right. Changes are saved as you make them; close it with the **×** at its top right (or Esc). The settings are on four tabs, and each group of settings sits in its own card with an icon:
+
+![Settings: the My Music tab, with the Music folders and Saved library cards](images/settings.png)
 
 | Tab | What's on it |
 |---|---|
-| **My Music** | Your music folders and the saved library |
-| **Sending to disc** | How tracks are titled on the disc, and the LP2 / LP4 encoder |
-| **Ripping CDs** | Where ripped CDs go, their file names and format |
-| **App and updates** | Installing (Windows), updates, and supporting Disc Harbor |
+| **My Music** (music note) | Your music folders and the saved library |
+| **Sending to disc** (paper plane) | How tracks are titled on the disc, and the LP2 / LP4 encoder |
+| **Ripping CDs** (CD) | Where ripped CDs go, their file names and format |
+| **App and updates** (up arrow) | Installing (Windows), updates, the activity log, and supporting Disc Harbor |
 
 ## My Music
 

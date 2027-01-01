@@ -34,6 +34,8 @@ mod labelui;
 mod settingsui;
 mod helpui;
 mod farewellui;
+mod glass;
+use glass::{app_logo, ibtn, Icon, IconButton};
 
 // Palette (original design).
 /// Where people can support the project.
@@ -46,11 +48,24 @@ const MAC_HIMD_MP3_ONLY: &str = "On a Mac, Hi-MD discs take \"MP3 as is\" only: 
 /// Where people report bugs and ask for features.
 const ISSUES_URL: &str = "https://github.com/rjauk/disc-harbor/tree/main#reporting-bugs-and-asking-for-features";
 
+/// Premultiplied colour from straight RGB and an alpha (for see-through glass).
+const fn glass_rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+    const fn m(c: u8, a: u8) -> u8 {
+        ((c as u16 * a as u16 + 127) / 255) as u8
+    }
+    Color32::from_rgba_premultiplied(m(r, a), m(g, a), m(b, a), a)
+}
+
+/// Solid dark: the text colour on accent-filled buttons.
 const BG: Color32 = Color32::from_rgb(0x10, 0x13, 0x17);
-const PANEL: Color32 = Color32::from_rgb(0x17, 0x1b, 0x21);
-const PANEL2: Color32 = Color32::from_rgb(0x1e, 0x23, 0x2b);
-const ROW_ALT: Color32 = Color32::from_rgb(0x1b, 0x20, 0x27);
-const LINE: Color32 = Color32::from_rgb(0x2a, 0x31, 0x3b);
+/// A dark inset (tracks of bars and meters), see-through.
+const PANEL: Color32 = glass_rgba(0, 0, 0, 80);
+/// Frosted glass: cards, boxes and buttons.
+const PANEL2: Color32 = glass_rgba(255, 255, 255, 14);
+/// Every other row.
+const ROW_ALT: Color32 = glass_rgba(255, 255, 255, 6);
+/// Hairlines and edges.
+const LINE: Color32 = glass_rgba(255, 255, 255, 28);
 const ACCENT: Color32 = Color32::from_rgb(0x39, 0xb5, 0xe0);
 const ACCENT_DIM: Color32 = Color32::from_rgb(0x1d, 0x4f, 0x66);
 const AMBER: Color32 = Color32::from_rgb(0xf0, 0xa6, 0x40);
@@ -609,7 +624,10 @@ impl App {
         if app.shot.is_some() && std::env::var_os("DISC_HARBOR_PREVIEW_CLEANUP").is_some() {
             // Preview of the "Clean up library" window with made-up suggestions.
             app.clean.open = true;
-            app.clean.preview();
+            // "start": as first opened, before any scan.
+            if std::env::var("DISC_HARBOR_PREVIEW_CLEANUP").as_deref() != Ok("start") {
+                app.clean.preview();
+            }
             if std::env::var_os("DISC_HARBOR_PREVIEW_BIN").is_some() {
                 app.preview_bin();
             }
@@ -2564,28 +2582,33 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("top")
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(14, 10)))
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(glass::GLASS_BAR).inner_margin(Margin::symmetric(16, 10)))
             .show(ui, |ui| {
+                // A hairline of light along the bar's bottom edge.
+                let bar = ui.max_rect().expand2(Vec2::new(16.0, 10.0));
+                ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, glass::GLASS_EDGE));
                 ui.horizontal(|ui| {
-                    // The app's own MiniDisc icon, made into a texture once.
-                    let id = egui::Id::unique("app_logo");
-                    let logo = ui.ctx().data_mut(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
-                        let img = egui::ColorImage::from_rgba_unmultiplied([64, 64], &crate::icon::minidisc_rgba(64));
-                        let t = ui.ctx().load_texture("app_logo", img, egui::TextureOptions::LINEAR);
-                        ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
-                        t
-                    });
-                    ui.add(egui::Image::new(&logo).fit_to_exact_size(Vec2::splat(32.0)));
+                    // The app's own recorder logo, glowing softly.
+                    let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                    glass::glow(ui.painter(), logo_rect.center(), 46.0, ACCENT, 70);
+                    let logo = app_logo(ui.ctx());
+                    egui::Image::new(&logo).paint_at(ui, logo_rect);
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("Disc Harbor").size(18.0).strong().color(TEXT));
-                        ui.label(RichText::new("MiniDisc music manager").size(11.0).color(DIM));
+                        ui.add_space(1.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.label(RichText::new("Disc").size(20.0).strong().color(TEXT));
+                            ui.label(RichText::new("Harbor").size(20.0).strong().color(ACCENT));
+                        });
+                        ui.label(RichText::new("MINIDISC MUSIC MANAGER").size(9.5).extra_letter_spacing(1.6).color(DIM));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Help").clicked() {
+                        if ui.add(IconButton::bare(Icon::Help)).on_hover_text("Help").clicked() {
                             self.show_help = true;
                         }
-                        if ui.button("Settings").clicked() {
+                        if ui.add(IconButton::bare(Icon::Settings)).on_hover_text("Settings").clicked() {
                             self.show_settings = true;
                         }
                         self.update_notice(ui);
@@ -2652,12 +2675,13 @@ impl App {
         let mut open = false;
         egui::Panel::bottom("bottom-folded")
             .resizable(false)
-            .exact_size(32.0)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 4)))
+            .exact_size(42.0)
+            .show_separator_line(false)
+            .frame(glass::floating(glass::GLASS_PANEL, 10, 10).outer_margin(Margin { left: 10, right: 10, top: 0, bottom: 10 }).inner_margin(Margin::symmetric(12, 4)))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     if ui
-                        .add(egui::Button::new(RichText::new("▸ LOG").size(11.0).strong().color(DIM)).frame(false))
+                        .add(ibtn(Icon::List, RichText::new("LOG").size(11.0).strong().extra_letter_spacing(1.2).color(DIM)).small().frame(false))
                         .on_hover_text("Show the whole log")
                         .clicked()
                     {
@@ -2690,7 +2714,7 @@ impl App {
                         open = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(egui::Button::new("Show log ▴").small()).on_hover_text("Show the whole log (it stays open until you hide it)").clicked() {
+                        if ui.add(ibtn(Icon::Up, "Show log").small()).on_hover_text("Show the whole log (it stays open until you hide it)").clicked() {
                             open = true;
                         }
                     });
@@ -2707,13 +2731,14 @@ impl App {
             .resizable(true)
             .default_size(150.0)
             .min_size(70.0)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 8)))
+            .show_separator_line(false)
+            .frame(glass::floating(glass::GLASS_PANEL, 10, 10).outer_margin(Margin { left: 10, right: 10, top: 0, bottom: 10 }).inner_margin(Margin::symmetric(14, 8)))
             .show(ui, |ui| {
                 // App-wide news only: recorders coming and going, errors and
                 // the like. Recording progress lives in each recorder's tab.
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new(RichText::new("▾ LOG").size(11.0).strong().color(DIM)).frame(false))
+                        .add(ibtn(Icon::List, RichText::new("LOG").size(11.0).strong().extra_letter_spacing(1.2).color(DIM)).small().frame(false))
                         .on_hover_text("Fold the log to one line, for more room")
                         .clicked()
                     {
@@ -2724,14 +2749,14 @@ impl App {
                         ui.label(RichText::new(format!("{errors} error(s)")).size(11.0).color(RED));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(egui::Button::new("Hide ▾").small()).on_hover_text("Fold the log to one line, for more room; new errors still show on it").clicked() {
+                        if ui.add(ibtn(Icon::Down, "Hide").small()).on_hover_text("Fold the log to one line, for more room; new errors still show on it").clicked() {
                             hide = true;
                         }
-                        if ui.add_enabled(!self.log.is_empty(), egui::Button::new("Clear").small()).clicked() {
+                        if ui.add_enabled(!self.log.is_empty(), ibtn(Icon::Delete, "Clear").small()).clicked() {
                             self.log.clear();
                         }
                         if ui
-                            .add_enabled(!self.log.is_empty(), egui::Button::new("Copy").small())
+                            .add_enabled(!self.log.is_empty(), ibtn(Icon::Copy, "Copy").small())
                             .on_hover_text("Copy the whole log, to paste into a message")
                             .clicked()
                         {
@@ -2774,18 +2799,22 @@ impl App {
             .resizable(true)
             .default_size(width)
             .min_size(320.0)
-            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(12)))
+            .show_separator_line(false)
+            .frame(glass::floating(glass::GLASS_PANEL, 10, 4))
             .show(ui, |ui| {
+                glass::panel_sheen(ui);
                 // The listening controls belong with browsing (music already
                 // playing carries on while the Add tab is open).
                 if self.lib_tab == 0 {
                     egui::Panel::bottom("listen")
                         .resizable(false)
-                        .frame(egui::Frame::new().fill(BG).inner_margin(Margin { left: 0, right: 0, top: 8, bottom: 0 }))
+                        .frame(egui::Frame::new().inner_margin(Margin { left: 0, right: 0, top: 8, bottom: 0 }))
                         .show(ui, |ui| self.preview_bar(ui));
                 }
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("My Music").size(17.0).strong().color(TEXT));
+                    glass::badge(ui, Icon::Music, 30.0, ACCENT);
+                    ui.add_space(2.0);
+                    ui.label(RichText::new("My Music").size(18.0).strong().color(TEXT));
                     ui.label(RichText::new(format!("{} tracks", self.library.len())).color(DIM));
                     if self.scanning {
                         ui.add(egui::Spinner::new().size(14.0));
@@ -2818,20 +2847,20 @@ impl App {
                         (None, None) => "Add".to_string(),
                     };
                     let first = self.settings.folders.is_empty() && self.settings.files.is_empty();
-                    for (t, label, tip) in [
-                        (0u8, "Browse".to_string(), "Look through your music, listen to it and send it to a MiniDisc"),
-                        (1u8, add_label, "Add a music folder or single files, rip a CD, or record a record or tape"),
+                    for (t, icon, label, tip) in [
+                        (0u8, Icon::Headphones, "Browse".to_string(), "Look through your music, listen to it and send it to a MiniDisc"),
+                        (1u8, Icon::Add, add_label, "Add a music folder or single files, rip a CD, or record a record or tape"),
                     ] {
                         let on = self.lib_tab == t;
                         let mut text = RichText::new(label).size(14.0);
                         text = if on { text.strong().color(TEXT) } else { text.color(DIM) };
                         // Until there is music, "Add" is where to start.
                         let button = if t == 1 && first && !on {
-                            egui::Button::new(text.color(BG).strong()).fill(ACCENT)
+                            ibtn(icon, text.color(BG).strong()).primary()
                         } else {
-                            egui::Button::new(text).selected(on).frame(on)
+                            ibtn(icon, text).selected(on).frame(on)
                         };
-                        if ui.add(button.min_size(Vec2::new(0.0, 26.0))).on_hover_text(tip).clicked() && !on {
+                        if ui.add(button).on_hover_text(tip).clicked() && !on {
                             self.lib_tab = t;
                             if t == 1 && self.add_tab == 1 {
                                 self.open_ripper();
@@ -2847,7 +2876,7 @@ impl App {
                                 0 => "Look for new, changed or removed music files".to_string(),
                                 t => format!("Look for new, changed or removed music files\nLast checked {}", library::ago(library::now_secs().saturating_sub(t))),
                             };
-                            if ui.add_enabled(!self.scanning, egui::Button::new("Rescan")).on_hover_text(tip).clicked() {
+                            if ui.add_enabled(!self.scanning, ibtn(Icon::Refresh, "Rescan")).on_hover_text(tip).clicked() {
                                 let ctx = ui.ctx().clone();
                                 self.rescan(&ctx);
                             }
@@ -2866,7 +2895,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let tree = self.settings.library_view != 1;
-                    let w = ui.available_width() - if tree { 335.0 } else { 465.0 };
+                    let w = ui.available_width() - if tree { 375.0 } else { 505.0 };
                     if self.shot.is_some() && self.lib_filter.is_empty() {
                         // Screenshots can show the box with a search typed in.
                         if let Ok(s) = std::env::var("DISC_HARBOR_PREVIEW_SEARCH") {
@@ -2876,9 +2905,10 @@ impl App {
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut self.lib_filter)
                             .hint_text("Search title, artist or album")
-                            .margin(Margin { left: 4, right: 24, top: 2, bottom: 2 })
+                            .margin(Margin { left: 26, right: 24, top: 4, bottom: 4 })
                             .desired_width(w.max(120.0)),
                     );
+                    Icon::Search.paint(ui.painter(), Rect::from_center_size(egui::pos2(edit.rect.left() + 14.0, edit.rect.center().y), Vec2::splat(13.0)), DIM);
                     if (edit.has_focus() || edit.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         self.lib_filter.clear();
                     }
@@ -2914,13 +2944,14 @@ impl App {
                             });
                     }
                     // View switch: artists, albums (folders) or one flat list.
-                    for (v, label, tip) in [
-                        (0u8, "Artists", "Group by artist, then album"),
-                        (2u8, "Albums", "Group by album (good for albums with many artists)"),
-                        (3u8, "Cover Art", "Browse albums by their covers, with the chosen album's tracks beside them"),
-                        (1u8, "All tracks", "One list of every track"),
+                    for (v, icon, label, tip) in [
+                        (0u8, Icon::Artist, "Artists", "Group by artist, then album"),
+                        (2u8, Icon::Album, "Albums", "Group by album (good for albums with many artists)"),
+                        (3u8, Icon::Grid, "Cover Art", "Browse albums by their covers, with the chosen album's tracks beside them"),
+                        (1u8, Icon::List, "All tracks", "One list of every track"),
                     ] {
-                        if ui.selectable_label(self.settings.library_view == v, label).on_hover_text(tip).clicked() && self.settings.library_view != v {
+                        let on = self.settings.library_view == v;
+                        if ui.add(ibtn(icon, label).small().selected(on).frame(on)).on_hover_text(tip).clicked() && !on {
                             self.settings.library_view = v;
                             self.settings.save();
                         }
@@ -3123,7 +3154,7 @@ impl App {
                     let button = |ui: &mut egui::Ui, g: Glyph, tip: &str, on: bool, big: bool| -> bool {
                         let size = if big { Vec2::new(34.0, 30.0) } else { Vec2::new(28.0, 26.0) };
                         let (r, resp) = ui.allocate_exact_size(size, if on { Sense::click() } else { Sense::hover() });
-                        let bg = if big { ACCENT } else if resp.hovered() && on { Color32::from_rgb(0x2a, 0x32, 0x3d) } else { PANEL };
+                        let bg = if big { ACCENT } else if resp.hovered() && on { glass::GLASS_BUTTON_HOT } else { PANEL };
                         ui.painter().rect_filled(r, CornerRadius::same(if big { 15 } else { 4 }), if on { bg } else { bg.gamma_multiply(0.5) });
                         let col = if big { BG } else if on { TEXT } else { DIM.gamma_multiply(0.5) };
                         draw_glyph(ui.painter(), r.center() + if g == Glyph::Play { Vec2::new(1.0, 0.0) } else { Vec2::ZERO }, g, col);
@@ -3407,7 +3438,7 @@ impl App {
                         let open = searching || self.expanded.contains(&g.key);
                         let all: Vec<usize> = g.albums.iter().flat_map(|a| a.tracks.iter().copied()).collect();
                         let sel = !all.is_empty() && all.iter().all(|i| self.lib_sel.contains(i));
-                        p.rect_filled(rect, CornerRadius::ZERO, if sel { ACCENT_DIM } else if hover { Color32::from_rgb(0x24, 0x2b, 0x35) } else { PANEL });
+                        p.rect_filled(rect, CornerRadius::ZERO, if sel { glass::GLASS_SELECTED } else if hover { glass::GLASS_HOVER } else { ROW_ALT });
                         draw_arrow(p, Pos2::new(rect.left() + 12.0, y), open, ACCENT);
                         let albums = g.albums.len();
                         let plural = |n: usize| if n == 1 { "" } else { "s" };
@@ -3462,7 +3493,7 @@ impl App {
                         let a = &g.albums[*ai];
                         let open = searching || album_open(&self.collapsed_albums, g, a);
                         let sel = !a.tracks.is_empty() && a.tracks.iter().all(|i| self.lib_sel.contains(i));
-                        p.rect_filled(rect, CornerRadius::ZERO, if sel { ACCENT_DIM } else if hover { Color32::from_rgb(0x24, 0x2b, 0x35) } else { BG });
+                        p.rect_filled(rect, CornerRadius::ZERO, if sel { glass::GLASS_SELECTED } else if hover { glass::GLASS_HOVER } else { Color32::TRANSPARENT });
                         draw_arrow(p, Pos2::new(rect.left() + 32.0, y), open, AMBER);
                         name(46.0, count_x, &a.name, 13.0, if sel { Color32::WHITE } else { AMBER }, "", DIM);
                         count(format!("{} track{}", a.tracks.len(), if a.tracks.len() == 1 { "" } else { "s" }), DIM);
@@ -3507,7 +3538,7 @@ impl App {
                     Row::Track(i, note) => {
                         let t = &self.library[*i];
                         let sel = self.lib_sel.contains(i);
-                        p.rect_filled(rect, CornerRadius::ZERO, if sel { ACCENT_DIM } else if hover { Color32::from_rgb(0x24, 0x2b, 0x35) } else { BG });
+                        p.rect_filled(rect, CornerRadius::ZERO, if sel { glass::GLASS_SELECTED } else if hover { glass::GLASS_HOVER } else { Color32::TRANSPARENT });
                         // The track number turns into a play button on hover, and bars while it plays.
                         let spot = Rect::from_min_max(Pos2::new(rect.left() + 42.0, rect.top()), Pos2::new(rect.left() + 70.0, rect.bottom()));
                         let on_spot = resp.hover_pos().map(|pt| spot.contains(pt)).unwrap_or(false);
@@ -3695,10 +3726,11 @@ impl App {
         let n = self.lib_sel.len();
         let can = crate::himd_write::available() && self.himd_mode.writable_here() && !self.dev.himd_busy;
         let enabled = n > 0 && can;
-        let btn = egui::Button::new(RichText::new("Send  >>").size(16.0).strong().color(if enabled { BG } else { DIM }))
+        let btn = ibtn(Icon::Send, RichText::new("Send").size(16.0).strong())
             .fill(if enabled { AMBER } else { PANEL2 })
-            .min_size(Vec2::new(128.0, 44.0))
-            .corner_radius(CornerRadius::same(6));
+            .color(if enabled { BG } else { DIM })
+            .min_width(128.0)
+            .tall();
         let tip = if !crate::himd_write::available() {
             "Disc Harbor's Hi-MD writer (disc-harbor-himd) is missing from the program's folder. Download Disc Harbor again and keep all its files together."
         } else if !self.himd_mode.writable_here() {
@@ -3774,15 +3806,51 @@ impl App {
         });
     }
 
+    /// A music badge, three chevrons and a disc badge, stacked down the send
+    /// column: "your music goes onto the disc".
+    fn send_emblem(&self, ui: &mut egui::Ui, moving: bool) {
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 82.0), Sense::hover());
+        let p = ui.painter();
+        let cx = rect.center().x;
+        let hi = if self.himd_active() { AMBER } else { ACCENT };
+        glass::paint_badge(p, Rect::from_center_size(Pos2::new(cx - 40.0, rect.center().y), Vec2::splat(32.0)), Icon::Music, ACCENT);
+        glass::paint_badge(p, Rect::from_center_size(Pos2::new(cx + 40.0, rect.center().y), Vec2::splat(32.0)), Icon::Disc, hi);
+        let t = ui.input(|i| i.time) as f32;
+        for k in 0..3 {
+            let x = cx - 7.0 + k as f32 * 7.0;
+            let a = if moving { 0.25 + 0.75 * (((t * 3.0) - k as f32 * 0.6).sin() * 0.5 + 0.5) } else { 0.35 + 0.2 * k as f32 };
+            let c = hi.gamma_multiply(a);
+            let y = rect.center().y;
+            p.line_segment([Pos2::new(x - 3.0, y - 5.0), Pos2::new(x + 2.0, y)], Stroke::new(2.0, c));
+            p.line_segment([Pos2::new(x + 2.0, y), Pos2::new(x - 3.0, y + 5.0)], Stroke::new(2.0, c));
+        }
+        if moving {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        }
+    }
+
     fn send_column(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("send")
             .resizable(false)
-            .exact_size(150.0)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(10, 12)))
+            .exact_size(162.0)
+            .show_separator_line(false)
+            .frame(glass::floating(glass::GLASS_PANEL_LIGHT, 4, 4).inner_margin(Margin::symmetric(10, 14)))
             .show(ui, |ui| {
-                ui.add_space((ui.available_height() * 0.30).max(10.0));
+                glass::panel_sheen(ui);
+                // Music flowing onto a disc: the column's emblem (the arrows
+                // run while a recording is going on).
+                let room = ui.available_height();
+                if room > 420.0 {
+                    ui.add_space((room * 0.30 - 96.0).max(6.0));
+                    let moving = self.transferring();
+                    self.send_emblem(ui, moving);
+                    ui.add_space(14.0);
+                } else {
+                    ui.add_space((room * 0.30).max(10.0));
+                }
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("RECORD MODE").size(10.0).strong().color(DIM));
+                    ui.label(RichText::new("RECORD MODE").size(10.0).strong().extra_letter_spacing(1.2).color(DIM));
                     if self.himd_active() {
                         self.himd_send_column(ui);
                         return;
@@ -3817,10 +3885,11 @@ impl App {
                     ui.add_space(12.0);
                     let n = self.lib_sel.len();
                     let enabled = n > 0 && self.connected() && self.dev.disc.is_some();
-                    let btn = egui::Button::new(RichText::new("Send  >>").size(16.0).strong().color(if enabled { BG } else { DIM }))
+                    let btn = ibtn(Icon::Send, RichText::new("Send").size(16.0).strong())
                         .fill(if enabled { ACCENT } else { PANEL2 })
-                        .min_size(Vec2::new(128.0, 44.0))
-                        .corner_radius(CornerRadius::same(6));
+                        .color(if enabled { BG } else { DIM })
+                        .min_width(128.0)
+                        .tall();
                     if ui.add_enabled(enabled, btn).on_hover_text("Record the selected music onto the disc").clicked() {
                         self.send_selected();
                     }
@@ -3847,8 +3916,9 @@ impl App {
 
     fn disc_panel(&mut self, ui: &mut egui::Ui) {
         let resp = egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(12)))
+            .frame(glass::floating(glass::GLASS_PANEL, 4, 10))
             .show(ui, |ui| {
+                glass::panel_sheen(ui);
                 self.device_tabs(ui);
                 if !self.connected() {
                     if let Some(disc) = self.dev.himd.clone() {
@@ -4017,7 +4087,12 @@ impl App {
                 }
                 DevKind::HiMd(root) => {
                     let txt = self.dev.himd.as_ref().map(|d| d.status_name()).unwrap_or_else(|| format!("Drive {}", root.display()));
-                    ui.label(RichText::new(txt).size(12.0).color(DIM));
+                    // Leave room for the buttons on the right (cut short with "…").
+                    let room = (ui.available_width() - 330.0).max(80.0);
+                    ui.allocate_ui_with_layout(Vec2::new(room, 18.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_max_width(room);
+                        ui.add(egui::Label::new(RichText::new(&txt).size(12.0).color(DIM)).truncate()).on_hover_text(&txt);
+                    });
                 }
                 _ => {
                     let txt = match &self.dev.conn {
@@ -4029,48 +4104,48 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &kind {
                 DevKind::Scout => {
-                    if ui.small_button("Try demo disc").clicked() {
+                    if ui.add(ibtn(Icon::Disc, "Try demo disc").small()).clicked() {
                         self.open_demo();
                     }
-                    if ui.small_button("Look for recorders").clicked() {
+                    if ui.add(ibtn(Icon::Search, "Look for recorders").small()).clicked() {
                         self.cmd(Cmd::Connect);
                     }
                 }
                 DevKind::HiMd(root) => {
                     if ui
-                        .add_enabled(!self.dev.himd_busy, egui::Button::new("Disconnect").small())
+                        .add_enabled(!self.dev.himd_busy, ibtn(Icon::Plug, "Disconnect").small())
                         .on_hover_text("End the session: the recorder finishes saving and stops its disc, ready to unplug (like \"Safely remove\" in Windows)")
                         .on_disabled_hover_text("Wait for the current transfer to finish")
                         .clicked()
                     {
                         self.himd_disconnect();
                     }
-                    if ui.small_button("Open drive").on_hover_text("Show the disc's drive in the file browser").clicked() {
+                    if ui.add(ibtn(Icon::Folder, "Open drive").small()).on_hover_text("Show the disc's drive in the file browser").clicked() {
                         crate::himd::open_in_file_browser(root);
                     }
-                    if ui.add_enabled(!self.dev.himd_busy, egui::Button::new("Reload disc").small()).clicked() {
+                    if ui.add_enabled(!self.dev.himd_busy, ibtn(Icon::Refresh, "Reload disc").small()).clicked() {
                         self.reload_himd();
                     }
                 }
                 DevKind::Demo => {
-                    if ui.small_button("Close demo").clicked() {
+                    if ui.add(ibtn(Icon::Close, "Close demo").small()).clicked() {
                         let id = self.dev.id;
                         self.remove_dev(id);
                     }
-                    if ui.small_button("Reload disc").clicked() {
+                    if ui.add(ibtn(Icon::Refresh, "Reload disc").small()).clicked() {
                         self.cmd(Cmd::Refresh);
                     }
                 }
                 DevKind::NetMd(_) => match self.dev.conn.clone() {
                     Conn::Connected { .. } => {
                         let busy = self.transferring() || self.dev.busy.is_some();
-                        if ui.add_enabled(!busy, egui::Button::new("Disconnect").small()).on_disabled_hover_text("Wait for recording to finish").clicked() {
+                        if ui.add_enabled(!busy, ibtn(Icon::Plug, "Disconnect").small()).on_disabled_hover_text("Wait for recording to finish").clicked() {
                             if let DevKind::NetMd(key) = &kind {
                                 self.begin_farewell(farewellui::Target::NetMd(key.clone()));
                             }
                             self.cmd(Cmd::Disconnect);
                         }
-                        if ui.add_enabled(!busy, egui::Button::new("Reload disc").small()).clicked() {
+                        if ui.add_enabled(!busy, ibtn(Icon::Refresh, "Reload disc").small()).clicked() {
                             self.cmd(Cmd::Refresh);
                         }
                     }
@@ -4195,11 +4270,27 @@ impl App {
     }
 
     fn no_recorder(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(50.0);
+        ui.add_space(40.0);
         ui.vertical_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(90.0), Sense::hover());
-            draw_disc_icon(ui.painter(), r, if self.dev.conn == Conn::Searching { AMBER } else { LINE });
-            ui.add_space(10.0);
+            // The app's recorder with a disc on its way in, glowing (amber
+            // while looking for recorders).
+            let searching = self.dev.conn == Conn::Searching;
+            let (r, _) = ui.allocate_exact_size(Vec2::new(190.0, 130.0), Sense::hover());
+            let glow_col = if searching { AMBER } else { ACCENT };
+            let p = ui.painter();
+            glass::glow(p, r.center(), 120.0, glow_col, 60);
+            for k in 0..3 {
+                p.circle_stroke(r.center(), 58.0 + 16.0 * k as f32, Stroke::new(1.0, glass_rgba(255, 255, 255, 14 - 4 * k as u8)));
+            }
+            let logo = app_logo(ui.ctx());
+            let lr = Rect::from_center_size(r.center() + Vec2::new(-18.0, 4.0), Vec2::splat(104.0));
+            egui::Image::new(&logo).paint_at(ui, lr);
+            let t = ui.input(|i| i.time) as f32;
+            let bob = if searching { (t * 3.0).sin() * 3.0 } else { 0.0 };
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(if searching { 33 } else { 1000 }));
+            let dr = Rect::from_center_size(r.center() + Vec2::new(52.0, -26.0 + bob), Vec2::splat(54.0));
+            draw_disc_icon(ui.painter(), dr, glow_col);
+            ui.add_space(8.0);
             let scout = self.dev.kind == DevKind::Scout;
             let heading = if self.dev.conn == Conn::Searching {
                 "Looking for recorders...".to_string()
@@ -4230,20 +4321,20 @@ impl App {
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                let w = 340.0;
+                let w = 480.0;
                 ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                 let connect = if scout { "Look for recorders" } else { "Connect" };
-                if ui.add(egui::Button::new(RichText::new(connect).color(BG).strong()).fill(ACCENT).min_size(Vec2::new(150.0, 32.0))).clicked() {
+                if ui.add(ibtn(Icon::Search, RichText::new(connect).strong()).primary()).clicked() {
                     self.cmd(Cmd::Connect);
                 }
-                if ui.add(egui::Button::new("Try demo disc").min_size(Vec2::new(110.0, 32.0))).clicked() {
+                if ui.add(ibtn(Icon::Disc, "Try demo disc")).clicked() {
                     self.open_demo();
                 }
-                if ui.add(egui::Button::new("USB devices").min_size(Vec2::new(100.0, 32.0))).on_hover_text("See every USB device Windows can see, and set up drivers").clicked() {
+                if ui.add(ibtn(Icon::Usb, "USB devices")).on_hover_text("See every USB device Windows can see, and set up drivers").clicked() {
                     self.usb_list = crate::usbdriver::list_usb();
                     self.show_usb = true;
                 }
-                if ui.add(egui::Button::new("Help").min_size(Vec2::new(60.0, 32.0))).clicked() {
+                if ui.add(ibtn(Icon::Help, "Help")).clicked() {
                     self.show_help = true;
                 }
             });
@@ -4310,7 +4401,7 @@ impl App {
             draw_disc_icon(ui.painter(), r, AMBER);
             ui.add_space(6.0);
             ui.vertical(|ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let title = if disc.title.is_empty() { "(untitled Hi-MD disc)".to_string() } else { disc.title.clone() };
                     let r = ui.add(egui::Label::new(RichText::new(title).size(20.0).strong().color(TEXT)).sense(Sense::click()));
                     if r.on_hover_text("Click to rename the disc").clicked() && !self.dev.himd_busy {
@@ -4318,10 +4409,10 @@ impl App {
                         self.rename_disc = Some(start);
                         self.focus_dialog = true;
                     }
-                    pill(ui, "HI-MD MODE", AMBER);
+                    tag_pill(ui, "HI-MD MODE", AMBER);
                     match disc.disc_kind() {
-                        crate::himd::DiscKind::HiMd1Gb => pill(ui, "1 GB HI-MD DISC", ACCENT),
-                        crate::himd::DiscKind::StandardAsHiMd => pill(ui, "STANDARD MD, HI-MD FORMAT", ACCENT),
+                        crate::himd::DiscKind::HiMd1Gb => tag_pill(ui, "1 GB HI-MD DISC", ACCENT),
+                        crate::himd::DiscKind::StandardAsHiMd => tag_pill(ui, "STANDARD MD, HI-MD FORMAT", ACCENT),
                         crate::himd::DiscKind::Unknown => {}
                     }
                 });
@@ -4417,17 +4508,17 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let busy = self.dev.himd_busy;
-            if ui.add_enabled(!busy, egui::Button::new("Rename disc")).clicked() {
+            if ui.add_enabled(!busy, ibtn(Icon::Rename, "Rename disc")).clicked() {
                 let start = if disc.title.trim().is_empty() { self.title_suggestion().unwrap_or_default() } else { disc.title.clone() };
                 self.rename_disc = Some(start);
                 self.focus_dialog = true;
             }
             ui.separator();
-            if ui.button("Make an SP disc...").on_hover_text("How to record SP, LP2 or LP4 for any MiniDisc player").clicked() {
+            if ui.add(ibtn(Icon::Disc, "Make an SP disc...")).on_hover_text("How to record SP, LP2 or LP4 for any MiniDisc player").clicked() {
                 self.show_sp_help = true;
             }
             if ui
-                .button("Look for a Net MD recorder")
+                .add(ibtn(Icon::Search, "Look for a Net MD recorder"))
                 .on_hover_text("For a standard (non-Hi-MD) disc: the recorder then switches to Net MD mode")
                 .clicked()
             {
@@ -4491,16 +4582,16 @@ impl App {
                     self.focus_dialog = true;
                 }
                 r.context_menu(|ui| {
-                    if ui.add_enabled(!busy, egui::Button::new("Rename...")).clicked() {
+                    if ui.add_enabled(!busy, ibtn(Icon::Rename, "Rename...")).clicked() {
                         self.rename_track = Some((i as u16, t.title.clone()));
                         self.focus_dialog = true;
                         ui.close();
                     }
-                    if ui.add_enabled(!busy, egui::Button::new("Save to PC...")).clicked() {
+                    if ui.add_enabled(!busy, ibtn(Icon::Save, "Save to PC...")).clicked() {
                         self.himd_pick_save_folder(vec![i as u16]);
                         ui.close();
                     }
-                    if ui.add_enabled(!busy, egui::Button::new("Delete")).clicked() {
+                    if ui.add_enabled(!busy, ibtn(Icon::Delete, "Delete")).clicked() {
                         self.confirm = Some(Confirm::Delete(vec![i as u16]));
                         ui.close();
                     }
@@ -4583,26 +4674,26 @@ impl App {
             ui.spacing_mut().item_spacing.x = 6.0;
             let one = sel.len() == 1;
             let edit = !busy && writer;
-            if ui.add_enabled(one && edit, egui::Button::new("Rename")).on_hover_text("Rename the selected track (F2)").clicked() {
+            if ui.add_enabled(one && edit, ibtn(Icon::Rename, "Rename").small()).on_hover_text("Rename the selected track (F2)").clicked() {
                 let i = sel[0];
                 self.rename_track = Some((i, disc.tracks[i as usize].title.clone()));
                 self.focus_dialog = true;
             }
             if ui
-                .add_enabled(n > 0 && edit, egui::Button::new("Name from album..."))
+                .add_enabled(n > 0 && edit, ibtn(Icon::Magic, "Name from album...").small())
                 .on_hover_text("Say which album is on the disc: its track names are looked up on MusicBrainz, checked against the track lengths, and can be corrected before they're written")
                 .clicked()
             {
                 self.open_album_namer();
             }
-            if ui.add_enabled(one && edit && sel[0] > 0, egui::Button::new("Move up")).clicked() {
+            if ui.add_enabled(one && edit && sel[0] > 0, IconButton::bare(Icon::Up).small()).on_hover_text("Move the selected track up").clicked() {
                 self.himd_move(sel[0], sel[0] - 1);
             }
-            if ui.add_enabled(one && edit && sel[0] + 1 < n, egui::Button::new("Move down")).clicked() {
+            if ui.add_enabled(one && edit && sel[0] + 1 < n, IconButton::bare(Icon::Down).small()).on_hover_text("Move the selected track down").clicked() {
                 self.himd_move(sel[0], sel[0] + 1);
             }
             if ui
-                .add_enabled(!sel.is_empty() && edit, egui::Button::new(RichText::new("Delete").color(if sel.is_empty() { DIM } else { RED })))
+                .add_enabled(!sel.is_empty() && edit, ibtn(Icon::Delete, "Delete").small().color(if sel.is_empty() { DIM } else { RED }))
                 .on_hover_text("Delete the selected tracks from the disc (Del)")
                 .clicked()
             {
@@ -4610,19 +4701,19 @@ impl App {
             }
             ui.separator();
             let contiguous = !sel.is_empty() && sel.windows(2).all(|w| w[1] == w[0] + 1);
-            if ui.add_enabled(contiguous && edit, egui::Button::new("Make group")).on_hover_text("Put the selected tracks (next to each other) into a named group").clicked() {
+            if ui.add_enabled(contiguous && edit, ibtn(Icon::Group, "Make group").small()).on_hover_text("Put the selected tracks (next to each other) into a named group").clicked() {
                 self.group_name = Some((sel.clone(), String::new()));
                 self.focus_dialog = true;
             }
             let in_group = sel.iter().any(|i| disc.group_of(*i as usize).is_some());
-            if ui.add_enabled(in_group && edit, egui::Button::new("Ungroup")).on_hover_text("Take the selected tracks' groups away (the tracks stay)").clicked() {
+            if ui.add_enabled(in_group && edit, ibtn(Icon::Ungroup, "Ungroup").small()).on_hover_text("Take the selected tracks' groups away (the tracks stay)").clicked() {
                 let groups: Vec<crate::himd::HimdGroup> = disc.groups.iter().filter(|g| !sel.iter().any(|t| (g.first..=g.last).contains(&(*t as usize)))).cloned().collect();
                 let k = disc.groups.len() - groups.len();
                 self.himd_set_groups(groups, format!("Removed {k} group{}", if k == 1 { "" } else { "s" }));
             }
             ui.separator();
             if ui
-                .add_enabled(!sel.is_empty() && edit, egui::Button::new("Save to PC"))
+                .add_enabled(!sel.is_empty() && edit, ibtn(Icon::Save, "Save to PC").small())
                 .on_hover_text("Copy the selected tracks to this computer: PCM as WAV, LP2/LP4 as ATRAC3 WAV, ATRAC3plus as OMA, MP3 as it is")
                 .clicked()
             {
@@ -4630,7 +4721,7 @@ impl App {
             }
             self.jcard_button(ui, n > 0);
             if ui
-                .add_enabled(!busy && cfg!(target_os = "windows") && writer, egui::Button::new(RichText::new("Erase disc").color(RED)))
+                .add_enabled(!busy && cfg!(target_os = "windows") && writer, ibtn(Icon::Erase, "Erase disc").small().color(RED))
                 .on_hover_text("Erase every track on this Hi-MD disc (other files stored on it are kept)")
                 .clicked()
             {
@@ -4924,7 +5015,7 @@ impl App {
             // While recording they are greyed out: the recorder can't play and record at once.
             let icon = |ui: &mut egui::Ui, kind: Glyph, tip: &str| -> bool {
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(36.0, 30.0), if rec { Sense::hover() } else { Sense::click() });
-                let bg = if resp.hovered() && !rec { Color32::from_rgb(0x2a, 0x32, 0x3d) } else { PANEL2 };
+                let bg = if resp.hovered() && !rec { glass::GLASS_BUTTON_HOT } else { PANEL2 };
                 ui.painter().rect_filled(r, CornerRadius::same(4), if rec { PANEL2.gamma_multiply(0.6) } else { bg });
                 draw_glyph(ui.painter(), r.center(), kind, if rec { DIM.gamma_multiply(0.45) } else { TEXT });
                 if rec {
@@ -4967,27 +5058,27 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let one = sel.len() == 1;
-            if ui.add_enabled(one && !busy, egui::Button::new("Rename")).on_hover_text("Rename the selected track (F2)").clicked() {
+            if ui.add_enabled(one && !busy, ibtn(Icon::Rename, "Rename").small()).on_hover_text("Rename the selected track (F2)").clicked() {
                 let i = sel[0];
                 self.rename_track = Some((i, disc.tracks[i as usize].title.clone()));
                 self.focus_dialog = true;
             }
             if ui
-                .add_enabled(n > 0 && !busy, egui::Button::new("Name from album..."))
+                .add_enabled(n > 0 && !busy, ibtn(Icon::Magic, "Name from album...").small())
                 .on_hover_text("Say which album is on the disc: its track names are looked up on MusicBrainz, checked against the track lengths, and can be corrected before they're written")
                 .clicked()
             {
                 self.open_album_namer();
             }
-            if ui.add_enabled(one && !busy && sel[0] > 0, egui::Button::new("Move up")).clicked() {
+            if ui.add_enabled(one && !busy && sel[0] > 0, IconButton::bare(Icon::Up).small()).on_hover_text("Move the selected track up").clicked() {
                 self.cmd(Cmd::Move(sel[0], sel[0] - 1));
                 self.dev.disc_sel = [sel[0] - 1].into();
             }
-            if ui.add_enabled(one && !busy && sel[0] + 1 < n, egui::Button::new("Move down")).clicked() {
+            if ui.add_enabled(one && !busy && sel[0] + 1 < n, IconButton::bare(Icon::Down).small()).on_hover_text("Move the selected track down").clicked() {
                 self.cmd(Cmd::Move(sel[0], sel[0] + 1));
                 self.dev.disc_sel = [sel[0] + 1].into();
             }
-            if ui.add_enabled(!sel.is_empty() && !busy, egui::Button::new(RichText::new("Delete").color(if sel.is_empty() { DIM } else { RED })))
+            if ui.add_enabled(!sel.is_empty() && !busy, ibtn(Icon::Delete, "Delete").small().color(if sel.is_empty() { DIM } else { RED }))
                 .on_hover_text("Delete the selected tracks from the disc (Del)")
                 .clicked()
             {
@@ -4995,12 +5086,12 @@ impl App {
             }
             ui.separator();
             let contiguous = !sel.is_empty() && sel.windows(2).all(|w| w[1] == w[0] + 1);
-            if ui.add_enabled(contiguous && !busy, egui::Button::new("Make group")).on_hover_text("Put the selected tracks (next to each other) into a named group").clicked() {
+            if ui.add_enabled(contiguous && !busy, ibtn(Icon::Group, "Make group").small()).on_hover_text("Put the selected tracks (next to each other) into a named group").clicked() {
                 self.group_name = Some((sel.clone(), String::new()));
                 self.focus_dialog = true;
             }
             let in_group = sel.iter().any(|i| disc.group_of(*i).is_some());
-            if ui.add_enabled(in_group && !busy, egui::Button::new("Ungroup")).clicked() {
+            if ui.add_enabled(in_group && !busy, ibtn(Icon::Ungroup, "Ungroup").small()).clicked() {
                 let groups: Vec<DiscGroup> = disc
                     .groups
                     .iter()
@@ -5011,7 +5102,7 @@ impl App {
             }
             ui.separator();
             if ui
-                .add_enabled(one && !busy && can_save, egui::Button::new("Save to PC"))
+                .add_enabled(one && !busy && can_save, ibtn(Icon::Save, "Save to PC").small())
                 .on_hover_text("Copy the track back to this computer")
                 .on_disabled_hover_text("Copying tracks back to the computer only works with the Sony MZ-RH1")
                 .clicked()
@@ -5028,7 +5119,7 @@ impl App {
                 }
             }
             self.jcard_button(ui, n > 0);
-            if ui.add_enabled(!busy && n > 0, egui::Button::new(RichText::new("Erase disc").color(RED))).clicked() {
+            if ui.add_enabled(!busy && n > 0, ibtn(Icon::Erase, "Erase disc").small().color(RED)).clicked() {
                 self.confirm = Some(Confirm::EraseDisc);
             }
         });
@@ -5098,12 +5189,12 @@ impl App {
                         self.cmd(Cmd::GoTo(i));
                         ui.close();
                     }
-                    if ui.add_enabled(!rec, egui::Button::new("Rename...")).clicked() {
+                    if ui.add_enabled(!rec, ibtn(Icon::Rename, "Rename...")).clicked() {
                         self.rename_track = Some((i, t.title.clone()));
                         self.focus_dialog = true;
                         ui.close();
                     }
-                    if ui.add_enabled(!rec, egui::Button::new("Delete")).clicked() {
+                    if ui.add_enabled(!rec, ibtn(Icon::Delete, "Delete")).clicked() {
                         self.confirm = Some(Confirm::Delete(vec![i]));
                         ui.close();
                     }
@@ -5157,7 +5248,7 @@ impl App {
         }
         let mut open = true;
         let mut refresh = false;
-        egui::Window::new("USB devices").open(&mut open).collapsible(false).default_width(720.0).show(ctx, |ui| {
+        let shown = egui::Window::new("USB devices").open(&mut open).collapsible(false).default_width(720.0).show(ctx, |ui| {
             ui.label(RichText::new(
                 "Everything plugged in over USB, as Windows sees it. A MiniDisc recorder without a driver shows as \"Unknown device\" \
                  with problem code 28. Unplug and replug the recorder to see which line it is.",
@@ -5239,6 +5330,7 @@ impl App {
                  If the recorder's line says \"unreadable\", Windows couldn't talk to it at all - try another cable or USB port.",
             ).size(11.0).color(DIM));
         });
+        glass::title_icon(ctx, &shown, Icon::Usb, ACCENT);
         if refresh {
             self.usb_list = crate::usbdriver::list_usb();
         }
@@ -5252,7 +5344,7 @@ impl App {
         }
         let mut open = true;
         let one_gb = self.dev.himd.as_ref().map(|d| d.disc_kind() == crate::himd::DiscKind::HiMd1Gb).unwrap_or(false);
-        egui::Window::new("Making an SP disc")
+        let shown = egui::Window::new("Making an SP disc")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -5295,6 +5387,7 @@ impl App {
                     self.show_sp_help = false;
                 }
             });
+        glass::title_icon(ctx, &shown, Icon::Disc, AMBER);
         if !open {
             self.show_sp_help = false;
         }
@@ -5307,26 +5400,30 @@ impl App {
         // Rename disc / track / new group: one text box each.
         let text_dialog = |title: &str, value: &mut String, focus: &mut bool| -> Option<bool> {
             let mut result = None;
-            egui::Window::new(title)
+            let icon = if title.starts_with("Name the new group") { Icon::Group } else { Icon::Rename };
+            let shown = egui::Window::new(title)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    let r = ui.add(egui::TextEdit::singleline(value).desired_width(320.0));
+                    ui.add_space(4.0);
+                    let r = ui.add(egui::TextEdit::singleline(value).desired_width(340.0).margin(Margin::symmetric(8, 6)));
                     if *focus {
                         r.request_focus();
                         *focus = false;
                     }
                     ui.label(RichText::new("Letters, numbers and basic punctuation. Accents are simplified.").size(11.0).color(DIM));
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
+                        if ui.add(ibtn(Icon::Check, RichText::new("OK").strong()).primary().min_width(90.0)).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
                             result = Some(true);
                         }
-                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        if ui.add(ibtn(Icon::Close, "Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                             result = Some(false);
                         }
                     });
                 });
+            glass::title_icon(ctx, &shown, icon, ACCENT);
             result
         };
 
@@ -5407,11 +5504,18 @@ impl App {
                 Confirm::EraseDisc => ("Erase disc", "Erase every track on this disc? This can't be undone.".to_string()),
             };
             let mut keep = true;
-            egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.label(body);
+            let icon = if matches!(c, Confirm::Delete(_)) { Icon::Delete } else { Icon::Erase };
+            let shown = egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.set_max_width(400.0);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new(title).color(Color32::WHITE)).fill(RED)).clicked() {
+                    glass::badge(ui, Icon::Warning, 44.0, RED);
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(RichText::new(body).size(13.5)).wrap());
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.add(ibtn(icon, RichText::new(title).strong()).fill(RED).color(Color32::WHITE)).clicked() {
                         match &c {
                             Confirm::Delete(l) if self.himd_active() => self.himd_delete(l.clone()),
                             Confirm::Delete(l) => self.cmd(Cmd::Delete(l.clone())),
@@ -5421,11 +5525,12 @@ impl App {
                         self.dev.disc_sel.clear();
                         keep = false;
                     }
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    if ui.add(ibtn(Icon::Close, "Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                         keep = false;
                     }
                 });
             });
+            glass::title_icon(ctx, &shown, icon, RED);
             if keep {
                 self.confirm = Some(c);
             }
@@ -5515,6 +5620,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
 
+        glass::paint_backdrop(&ctx);
         self.top_bar(ui);
         self.bottom_bar(ui);
         self.library_panel(ui);
@@ -5627,11 +5733,11 @@ fn setup_style(ctx: &egui::Context) {
     v.override_text_color = Some(TEXT);
     v.widgets.inactive.weak_bg_fill = PANEL2;
     v.widgets.inactive.bg_fill = PANEL2;
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2a, 0x32, 0x3d);
+    v.widgets.hovered.weak_bg_fill = glass::GLASS_BUTTON_HOT;
     v.widgets.active.weak_bg_fill = ACCENT_DIM;
-    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive] {
-        w.corner_radius = CornerRadius::same(4);
-    }
+    // Frosted glass: see-through panels, windows and buttons over the backdrop.
+    glass::style_visuals(&mut v);
+    v.panel_fill = glass::GLASS_BODY;
     // Disc Harbor has one (dark) look. egui otherwise follows the computer's
     // light/dark setting and these colours only replace the dark style, so on a
     // computer in light mode (typical on a Mac) windows, text boxes and faint
@@ -5647,19 +5753,35 @@ fn setup_style(ctx: &egui::Context) {
     });
 }
 
-fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
+/// A small tinted tag ("HI-MD MODE").
+fn tag_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
+    let [r, g, b, _] = color.to_array();
     egui::Frame::new()
-        .fill(PANEL2)
-        .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(10, 4))
+        .fill(glass_rgba(r, g, b, 30))
+        .stroke(Stroke::new(1.0, glass_rgba(r, g, b, 110)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(10.5).strong().extra_letter_spacing(0.6).color(color));
+        });
+}
+
+fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
+    let r = egui::Frame::new()
+        .fill(glass::GLASS_CARD)
+        .stroke(Stroke::new(1.0, glass::GLASS_EDGE))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::symmetric(11, 5))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 4.0, color);
+                // A glowing status light.
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                glass::glow(ui.painter(), r.center(), 11.0, color, 110);
+                ui.painter().circle_filled(r.center(), 3.6, color);
                 ui.label(RichText::new(text).size(12.0).color(TEXT));
             });
         });
+    glass::sheen(ui.painter(), r.response.rect, 14.0);
 }
 
 /// A loudspeaker with as many sound waves as the volume asks for.
@@ -5739,26 +5861,36 @@ fn draw_glyph(p: &egui::Painter, c: Pos2, g: Glyph, col: Color32) {
 
 /// An original MiniDisc-style cartridge icon: rounded square, shutter, hub.
 fn draw_disc_icon(p: &egui::Painter, r: Rect, accent: Color32) {
+    // A glassy cartridge glowing in the accent colour: a smoky see-through
+    // case, a brushed metal shutter with the disc's window in it, the hub
+    // showing through below and an arrow showing which way it goes in.
     let s = r.width().min(r.height());
-    let rect = Rect::from_center_size(r.center(), Vec2::splat(s * 0.92));
-    let rad = (s * 0.12) as u8;
-    p.rect_filled(rect, CornerRadius::same(rad), Color32::from_rgb(0x26, 0x2d, 0x37));
-    p.rect_stroke(rect, CornerRadius::same(rad), Stroke::new((s * 0.04).max(1.0), accent), StrokeKind::Inside);
-    // Shutter across the upper part.
-    let sh = Rect::from_min_max(
-        Pos2::new(rect.left() + s * 0.18, rect.top() + s * 0.10),
-        Pos2::new(rect.right() - s * 0.30, rect.top() + s * 0.48),
-    );
-    p.rect_filled(sh, CornerRadius::same((s * 0.04) as u8), Color32::from_rgb(0x55, 0x60, 0x6e));
-    // Hub.
-    p.circle_filled(Pos2::new(rect.center().x, rect.top() + s * 0.66), s * 0.13, accent);
-    p.circle_filled(Pos2::new(rect.center().x, rect.top() + s * 0.66), s * 0.05, Color32::from_rgb(0x26, 0x2d, 0x37));
-    // Label notch.
-    let lab = Rect::from_min_max(
-        Pos2::new(rect.right() - s * 0.24, rect.top() + s * 0.12),
-        Pos2::new(rect.right() - s * 0.10, rect.top() + s * 0.20),
-    );
-    p.rect_filled(lab, CornerRadius::ZERO, accent.gamma_multiply(0.7));
+    let rect = Rect::from_center_size(r.center(), Vec2::splat(s * 0.90));
+    let rad = (s * 0.13) as u8;
+    let [ar, ag, ab, _] = accent.to_array();
+    glass::glow(p, rect.center(), s * 0.85, accent, 40);
+    p.rect_filled(rect, CornerRadius::same(rad), glass_rgba(30, 37, 48, 235));
+    p.rect_filled(rect, CornerRadius::same(rad), glass_rgba(ar, ag, ab, 22));
+    glass::sheen(p, rect, rad as f32);
+    p.rect_stroke(rect, CornerRadius::same(rad), Stroke::new((s * 0.03).max(1.0), glass_rgba(ar, ag, ab, 200)), StrokeKind::Inside);
+    // The hub and the disc's edge, seen through the case.
+    let hub = Pos2::new(rect.center().x + s * 0.06, rect.top() + s * 0.64);
+    p.circle_stroke(hub, s * 0.27, Stroke::new((s * 0.012).max(0.6), glass_rgba(ar, ag, ab, 70)));
+    p.circle_filled(hub, s * 0.13, accent);
+    p.circle_filled(hub, s * 0.075, glass_rgba(20, 25, 32, 255));
+    p.circle_filled(hub, s * 0.025, accent);
+    // The metal shutter across the upper part, with its window.
+    let sh = Rect::from_min_max(Pos2::new(rect.left() + s * 0.14, rect.top() + s * 0.08), Pos2::new(rect.right() - s * 0.26, rect.top() + s * 0.44));
+    p.rect_filled(sh, CornerRadius::same((s * 0.03) as u8), Color32::from_rgb(0x7d, 0x89, 0x99));
+    let half = Rect::from_min_max(sh.min, Pos2::new(sh.right(), sh.center().y));
+    p.rect_filled(half, CornerRadius::same((s * 0.03) as u8), glass_rgba(255, 255, 255, 40));
+    let window = Rect::from_center_size(Pos2::new(sh.center().x, sh.center().y + s * 0.02), Vec2::new(sh.width() * 0.34, sh.height() * 0.6));
+    p.rect_filled(window, CornerRadius::same((s * 0.02) as u8), Color32::from_rgb(0x2a, 0x31, 0x3c));
+    // The label tab and the arrow.
+    let lab = Rect::from_min_max(Pos2::new(rect.right() - s * 0.20, rect.top() + s * 0.10), Pos2::new(rect.right() - s * 0.08, rect.top() + s * 0.18));
+    p.rect_filled(lab, CornerRadius::same(1), accent.gamma_multiply(0.75));
+    let a = Pos2::new(rect.left() + s * 0.16, rect.bottom() - s * 0.14);
+    tri(p, [a + Vec2::new(0.0, -s * 0.06), a + Vec2::new(s * 0.05, 0.0), a + Vec2::new(-s * 0.05, 0.0)], glass_rgba(ar, ag, ab, 160));
 }
 
 /// A disc turning under the recording head, for the "recording" banner.
@@ -5948,7 +6080,7 @@ fn session_section(ui: &mut egui::Ui, rows: &[SessionRow], first: usize, cols: &
         let x_rect = Rect::from_center_size(Pos2::new(rect.right() - 14.0, rect.center().y), Vec2::splat(18.0));
         let x_resp = can.then(|| ui.interact(x_rect, ui.scope_id().with(("cancel-track", r.id)), Sense::click()));
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::ZERO, if k % 2 == 1 { ROW_ALT } else { BG });
+        p.rect_filled(rect, CornerRadius::same(6), if k % 2 == 1 { ROW_ALT } else { Color32::TRANSPARENT });
         if let Some(f) = frac {
             p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(w * f.clamp(0.0, 1.0), rect.height())), CornerRadius::ZERO, AMBER.gamma_multiply(0.12));
         }
@@ -5998,17 +6130,20 @@ fn table_row(ui: &mut egui::Ui, cells: &[String], cols: &[f32], selected: bool, 
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click_and_drag());
     let p = ui.painter();
     let bg = if selected {
-        ACCENT_DIM
+        glass::GLASS_SELECTED
     } else if resp.hovered() {
-        Color32::from_rgb(0x24, 0x2b, 0x35)
+        glass::GLASS_HOVER
     } else if alt {
         ROW_ALT
     } else {
-        BG
+        Color32::TRANSPARENT
     };
-    p.rect_filled(rect, CornerRadius::ZERO, bg);
+    p.rect_filled(rect, CornerRadius::same(6), bg);
+    if selected {
+        p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, glass_rgba(57, 181, 224, 90)), StrokeKind::Inside);
+    }
     if let Some(a) = accent {
-        p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), CornerRadius::ZERO, a);
+        p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(1.0, 5.0), Vec2::new(3.0, rect.height() - 10.0)), CornerRadius::same(2), a);
     }
     let mut x = rect.left() + 8.0;
     for (i, (cell, c)) in cells.iter().zip(cols).enumerate() {

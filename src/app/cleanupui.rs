@@ -178,7 +178,7 @@ impl App {
             Some(_) => "Cleaning up...",
             None => "Clean up library",
         };
-        if ui.button(label).on_hover_text("Find untidy tags, duplicates and empty folders, and fix the ones you choose").clicked() {
+        if ui.add(ibtn(Icon::Broom, label)).on_hover_text("Find untidy tags, duplicates and empty folders, and fix the ones you choose").clicked() {
             self.clean.open = true;
             self.clean.can_undo = cleanup::last_log().is_some();
             if self.shot.is_some() && !self.clean.scanned {
@@ -284,6 +284,7 @@ impl App {
         cleanup::apply(list, cancel, self.clean.tx.clone(), self.ctx.clone());
     }
 
+
     pub(super) fn clean_window(&mut self, ctx: &egui::Context) {
         if !self.clean.open {
             // Emptying carries on with the window closed.
@@ -292,52 +293,90 @@ impl App {
         }
         let busy = self.clean.job.is_some() || self.bin_busy();
         let screen = ctx.content_rect();
-        let w = (screen.width() - 80.0).clamp(560.0, 980.0);
-        let h = (screen.height() - 80.0).clamp(420.0, 680.0);
-        let resp = egui::Modal::new(egui::Id::unique("clean-up-library")).show(ctx, |ui| {
+        let w = (screen.width() - 80.0).clamp(560.0, 1000.0);
+        let h = (screen.height() - 80.0).clamp(440.0, 700.0);
+        let resp = egui::Modal::new(egui::Id::unique("clean-up-library")).frame(glass::modal_frame()).show(ctx, |ui| {
             ui.set_width(w);
             ui.set_height(h);
+            // Soft light behind the heading.
+            let top = ui.max_rect();
+            glass::glow(ui.painter(), top.left_top() + Vec2::new(22.0, 22.0), 150.0, ACCENT, 38);
+            glass::glow(ui.painter(), top.right_bottom(), 220.0, glass::INDIGO, 30);
+
+            // The heading.
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Clean up library").size(18.0).strong().color(TEXT));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add_enabled(!busy, egui::Button::new("Close")).clicked() {
+                glass::badge(ui, Icon::Broom, 46.0, ACCENT);
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.add_space(2.0);
+                    ui.label(RichText::new("Clean up library").size(21.0).strong().color(TEXT));
+                    ui.label(RichText::new("Tidy tags, find missing albums and covers, and clear out duplicates and empty folders").size(12.0).color(DIM));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    if ui.add_enabled(!busy, IconButton::bare(Icon::Close)).on_hover_text("Close").clicked() {
                         self.clean.open = false;
                     }
                 });
             });
-            ui.label(
-                RichText::new("Nothing changes until you press Apply. Changed tags are checked on a copy before the file is replaced, duplicates are moved to Disc Harbor's Recycle Bin (a folder in your music folder, because network drives have no Windows Recycle Bin) instead of being deleted, and everything can be undone.")
-                    .size(11.5)
-                    .color(DIM),
-            );
-            ui.add_space(6.0);
+            ui.add_space(10.0);
+            // How it keeps your music safe.
+            egui::Frame::new()
+                .fill(glass_rgba(90, 196, 122, 16))
+                .stroke(Stroke::new(1.0, glass_rgba(90, 196, 122, 60)))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        Icon::Lock.paint(ui.painter(), r, GREEN);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Nothing changes until you press Apply. Changed tags are checked on a copy before the file is replaced, duplicates are moved to Disc Harbor's Recycle Bin (a folder in your music folder, because network drives have no Windows Recycle Bin) instead of being deleted, and everything can be undone.")
+                                    .size(11.5)
+                                    .color(DIM),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+            ui.add_space(12.0);
 
-            // What to look for.
+            // What to look for: a tile each, lit up when chosen.
+            ui.label(RichText::new("LOOK FOR").size(10.0).strong().extra_letter_spacing(1.4).color(DIM));
+            ui.add_space(2.0);
             ui.add_enabled_ui(!busy, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut self.clean.opts.musicbrainz, "Check artist spellings on MusicBrainz")
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let tw = ((ui.available_width() - 4.0 * 8.0) / 5.0).floor();
+                    let o = &mut self.clean.opts;
+                    option_tile(ui, &mut o.musicbrainz, Icon::Artist, "Artist spellings", "Checked on MusicBrainz", tw)
                         .on_hover_text("For artists written in several ways, ask MusicBrainz how the name is officially spelled. One question a second, only for those artists.");
-                    ui.checkbox(&mut self.clean.opts.find_albums, "Find missing albums on MusicBrainz")
+                    option_tile(ui, &mut o.find_albums, Icon::Album, "Missing albums", "Found on MusicBrainz", tw)
                         .on_hover_text("For songs with no album, ask MusicBrainz which album each comes from. One question a second, so a few minutes for a hundred songs.");
-                    ui.checkbox(&mut self.clean.opts.covers, "Find missing album covers")
+                    option_tile(ui, &mut o.covers, Icon::Grid, "Album covers", "From the Cover Art Archive", tw)
                         .on_hover_text("For albums with no cover picture, ask MusicBrainz for the album and fetch its cover from the Cover Art Archive. Checking which albums have a cover reads one track per album, and the lookups go about one a second, so this takes a while on a big library.");
-                    ui.checkbox(&mut self.clean.opts.empty_folders, "Look for empty folders")
+                    option_tile(ui, &mut o.empty_folders, Icon::Folder, "Empty folders", "Slow on a network drive", tw)
                         .on_hover_text("Reads every folder in your music folders. This is slow on a network drive (a few minutes); you can stop it at any time.");
-                    ui.checkbox(&mut self.clean.opts.reorganise, "Suggest sorting into Artist \\ Album folders")
+                    option_tile(ui, &mut o.reorganise, Icon::List, "Sort into folders", "Artist \\ Album \\ 01 - Title", tw)
                         .on_hover_text("Plans moving each album into Artist \\ Album \\ 01 - Title. Compilations go together into Compilation Albums. Not ticked until you choose.");
                 });
             });
+            ui.add_space(10.0);
+
+            // Scan (or how far it has got).
             ui.horizontal(|ui| {
                 if let Some((job, cancel)) = &self.clean.job {
-                    ui.add(egui::Spinner::new().size(14.0));
-                    ui.add(egui::ProgressBar::new(self.clean.progress.1).desired_width(160.0));
+                    ui.add(egui::Spinner::new().size(16.0).color(ACCENT));
+                    progress_line(ui, self.clean.progress.1, 200.0);
                     ui.label(RichText::new(&self.clean.progress.0).size(12.0).color(DIM));
-                    if *job != Job::Undo && ui.button("Stop").on_hover_text("Stop after the current step").clicked() {
+                    if *job != Job::Undo && ui.add(ibtn(Icon::Stop, "Stop").small()).on_hover_text("Stop after the current step").clicked() {
                         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                 } else {
                     let label = if self.clean.scanned { "Scan again" } else { "Scan library" };
-                    if ui.add_enabled(!self.library.is_empty() && !self.showing_samples, egui::Button::new(RichText::new(label).strong()).fill(ACCENT_DIM)).clicked() {
+                    let icon = if self.clean.scanned { Icon::Refresh } else { Icon::Search };
+                    if ui.add_enabled(!self.library.is_empty() && !self.showing_samples, ibtn(icon, RichText::new(label).strong()).primary()).clicked() {
                         self.start_clean_scan();
                     }
                     if self.showing_samples || self.library.is_empty() {
@@ -348,73 +387,110 @@ impl App {
                 }
             });
             if let Some((c, text)) = &self.clean.note {
-                ui.label(RichText::new(text).size(12.0).color(*c));
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let icon = if *c == GREEN { Icon::Check } else if *c == DIM { Icon::Info } else { Icon::Warning };
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                    icon.paint(ui.painter(), r, *c);
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(*c)).wrap());
+                });
             }
             if let Some(text) = self.clean.background.clone() {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(12.0));
-                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(DIM)).truncate()).on_hover_text(
-                        "MusicBrainz turns lookups away when it's busy, so these are asked about one every few seconds, with a minute's rest between rounds. Covers found join the list as they come; you can apply the others meanwhile, close this window, or stop. What's learned is remembered, so the next clean-up doesn't ask again.",
-                    );
-                    if ui.small_button("Stop").clicked() {
+                    let room = (ui.available_width() - 80.0).max(80.0);
+                    ui.allocate_ui_with_layout(Vec2::new(room, 18.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_max_width(room);
+                        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(DIM)).truncate()).on_hover_text(
+                            "MusicBrainz turns lookups away when it's busy, so these are asked about one every few seconds, with a minute's rest between rounds. Covers found join the list as they come; you can apply the others meanwhile, close this window, or stop. What's learned is remembered, so the next clean-up doesn't ask again.",
+                        );
+                    });
+                    if ui.add(ibtn(Icon::Stop, "Stop").small()).clicked() {
                         self.stop_background();
                     }
                 });
             }
-            ui.separator();
+            ui.add_space(8.0);
 
-            let footer_h = 40.0;
-            let body_h = (ui.available_height() - footer_h).max(120.0);
+            let footer_h = 46.0;
+            let body_h = (ui.available_height() - footer_h).max(140.0);
             if self.clean.fixes.is_empty() {
-                ui.allocate_space(Vec2::new(ui.available_width(), body_h));
+                let scanning = matches!(self.clean.job, Some((Job::Scan, _)));
+                let scanned = self.clean.scanned;
+                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), body_h), Layout::top_down(Align::Center), |ui| {
+                    ui.set_min_size(Vec2::new(ui.available_width(), body_h));
+                    clean_empty_state(ui, scanning, scanned, body_h);
+                });
             } else {
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.set_height(body_h);
-                    // Kinds, each with its own tick box for "all of these".
-                    ui.vertical(|ui| {
-                        ui.set_width(270.0);
-                        for k in Kind::ALL {
-                            let (on, total) = self.clean.count(k);
-                            let applied = self.clean.fixes.iter().zip(&self.clean.done).filter(|(f, d)| f.kind == k && matches!(d, Some(Ok(())))).count();
-                            if total == 0 && applied == 0 {
-                                continue;
-                            }
-                            ui.horizontal(|ui| {
-                                let mut all = total > 0 && on == total;
-                                let resp = ui.add_enabled(total > 0 && !busy, egui::Checkbox::without_text(&mut all).indeterminate(on > 0 && on < total));
-                                if resp.on_hover_text("Tick or untick all of these").changed() {
+                    // The kinds found, each with a tick box for "all of these".
+                    list_card().show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(290.0);
+                        ui.set_height(body_h - 16.0);
+                        ui.label(RichText::new("FOUND").size(10.0).strong().extra_letter_spacing(1.4).color(DIM));
+                        ui.add_space(2.0);
+                        egui::ScrollArea::vertical().id_salt("clean-kinds").auto_shrink([false, false]).show(ui, |ui| {
+                            for k in Kind::ALL {
+                                let (on, total) = self.clean.count(k);
+                                let applied = self.clean.fixes.iter().zip(&self.clean.done).filter(|(f, d)| f.kind == k && matches!(d, Some(Ok(())))).count();
+                                if total == 0 && applied == 0 {
+                                    continue;
+                                }
+                                let (changed, all, picked) = kind_row(ui, k, self.clean.kind == k, on, total, applied, !busy);
+                                if changed {
                                     for (f, d) in self.clean.fixes.iter_mut().zip(&self.clean.done) {
                                         if f.kind == k && d.is_none() {
                                             f.on = all;
                                         }
                                     }
                                 }
-                                let text = if applied > 0 && total == 0 { format!("{}  (done)", k.label()) } else { format!("{}  {on}/{total}", k.label()) };
-                                if ui.selectable_label(self.clean.kind == k, text).clicked() {
+                                if picked {
                                     self.clean.kind = k;
                                 }
-                            });
-                        }
-                    });
-                    ui.separator();
+                            }
+                        });
+                    }));
                     // The fixes of the chosen kind, one by one.
-                    ui.vertical(|ui| {
+                    list_card().show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_height(body_h - 16.0);
                         let k = self.clean.kind;
-                        ui.label(RichText::new(k.help()).size(11.5).color(DIM));
-                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            glass::badge(ui, kind_icon(k), 28.0, ACCENT);
+                            ui.add_space(2.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(k.label()).size(14.5).strong().color(TEXT));
+                                ui.add(egui::Label::new(RichText::new(k.help()).size(11.5).color(DIM)).wrap());
+                            });
+                        });
+                        ui.add_space(6.0);
                         let rows: Vec<usize> = (0..self.clean.fixes.len()).filter(|i| self.clean.fixes[*i].kind == k).collect();
-                        let row_h = 22.0;
+                        let row_h = 26.0;
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         egui::ScrollArea::vertical().id_salt("clean-rows").auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
-                            for &i in &rows[range] {
+                            let start = range.start;
+                            for (n, &i) in rows[range].iter().enumerate() {
+                                let bg = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), row_h));
+                                if (start + n) % 2 == 1 {
+                                    ui.painter().rect_filled(bg, CornerRadius::same(6), ROW_ALT);
+                                }
                                 ui.horizontal(|ui| {
                                     ui.set_height(row_h);
+                                    ui.add_space(6.0);
                                     let done = self.clean.done[i].clone();
                                     match &done {
                                         Some(Ok(())) => {
-                                            ui.label(RichText::new("✓").color(GREEN)).on_hover_text("Done");
+                                            let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                                            ui.painter().circle_filled(r.center(), 8.5, glass_rgba(90, 196, 122, 50));
+                                            Icon::Check.paint(ui.painter(), r.shrink(3.5), GREEN);
+                                            resp.on_hover_text("Done");
                                         }
                                         Some(Err(e)) => {
-                                            ui.label(RichText::new("✗").color(RED)).on_hover_text(e);
+                                            let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                                            ui.painter().circle_filled(r.center(), 8.5, glass_rgba(224, 90, 90, 50));
+                                            Icon::Close.paint(ui.painter(), r.shrink(4.0), RED);
+                                            resp.on_hover_text(e);
                                         }
                                         None => {
                                             let f = &mut self.clean.fixes[i];
@@ -436,19 +512,27 @@ impl App {
                                 });
                             }
                         });
-                    });
+                    }));
                 });
             }
 
-            ui.separator();
+            // The actions along the bottom.
+            ui.add_space(6.0);
+            let line = ui.cursor().min.y;
+            ui.painter().hline(ui.max_rect().x_range(), line, Stroke::new(1.0, glass::GLASS_EDGE));
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let n = self.clean.ticked();
-                let apply = egui::Button::new(RichText::new(if n == 1 { "Apply 1 fix".to_string() } else { format!("Apply {n} fixes") }).strong()).fill(ACCENT_DIM);
-                if ui.add_enabled(n > 0 && !busy, apply).on_hover_text("Make the ticked changes. Tags first, then duplicates, moves and empty folders.").clicked() {
+                let text = if n == 1 { "Apply 1 fix".to_string() } else { format!("Apply {n} fixes") };
+                if ui
+                    .add_enabled(n > 0 && !busy, ibtn(Icon::Magic, RichText::new(text).strong()).primary())
+                    .on_hover_text("Make the ticked changes. Tags first, then duplicates, moves and empty folders.")
+                    .clicked()
+                {
                     self.start_clean_apply();
                 }
                 if ui
-                    .add_enabled(self.clean.can_undo && !busy, egui::Button::new("Undo last clean-up"))
+                    .add_enabled(self.clean.can_undo && !busy, ibtn(Icon::Refresh, "Undo last clean-up"))
                     .on_hover_text("Put back every change the last clean-up made")
                     .clicked()
                 {
@@ -460,14 +544,14 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     self.bin_button(ui, self.clean.job.is_none());
                     if let Some(dir) = cleanup::log_dir() {
-                        if ui.small_button("Open the clean-up logs").clicked() {
+                        if ui.add(ibtn(Icon::File, "Clean-up logs").small()).on_hover_text("Open the folder of clean-up logs: what each clean-up changed").clicked() {
                             let _ = std::fs::create_dir_all(&dir);
                             crate::himd::open_in_file_browser(&dir);
                         }
                     }
                     if !self.settings.folders.is_empty()
                         && ui
-                            .small_button("Open the Recycle Bin")
+                            .add(ibtn(Icon::Folder, "Open the Recycle Bin").small())
                             .on_hover_text(format!(
                                 "Disc Harbor's Recycle Bin (the \"{}\" folder in your music folder): extra copies the clean-up moved out of the way, and tracks deleted from My Music. My Music leaves them out. Once you're happy nothing is missing, Empty Recycle Bin deletes them for good.",
                                 cleanup::SET_ASIDE
@@ -488,5 +572,188 @@ impl App {
         }
         // Over the window: the warning before emptying the Recycle Bin.
         self.bin_window(ctx);
+    }
+}
+
+/// Each kind of fix's icon.
+fn kind_icon(k: Kind) -> Icon {
+    match k {
+        Kind::Garbled => Icon::Magic,
+        Kind::ArtistJunk => Icon::Broom,
+        Kind::ArtistSpelling => Icon::Artist,
+        Kind::FileNameTitle => Icon::File,
+        Kind::DiscInAlbum => Icon::Cd,
+        Kind::AlbumName => Icon::Label,
+        Kind::SplitAlbum => Icon::Ungroup,
+        Kind::AlbumFound => Icon::Search,
+        Kind::PutBack => Icon::Download,
+        Kind::MixedUp => Icon::Group,
+        Kind::Duplicate => Icon::Copy,
+        Kind::EmptyFolder => Icon::Folder,
+        Kind::Reorganise => Icon::List,
+        Kind::Cover => Icon::Album,
+    }
+}
+
+/// A frosted panel for one of the two lists.
+fn list_card() -> egui::Frame {
+    egui::Frame::new()
+        .fill(glass::GLASS_CARD)
+        .stroke(Stroke::new(1.0, glass::GLASS_EDGE))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(8))
+}
+
+/// A tile that turns one kind of check on or off: an icon, a name and a
+/// line about it, lit in the accent colour while chosen.
+fn option_tile(ui: &mut egui::Ui, on: &mut bool, icon: Icon, title: &str, sub: &str, w: f32) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, 78.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let checked = *on;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), checked, title));
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let p = ui.painter();
+    let hot = resp.hovered();
+    let (fill, edge) = if checked {
+        (glass_rgba(57, 181, 224, if hot { 46 } else { 32 }), glass_rgba(57, 181, 224, 150))
+    } else {
+        (if hot { glass::GLASS_HOVER } else { glass::GLASS_CARD }, if hot { glass_rgba(255, 255, 255, 50) } else { glass::GLASS_EDGE })
+    };
+    if checked {
+        glass::glow(p, rect.center(), w * 0.7, ACCENT, 22);
+    }
+    p.rect(rect, CornerRadius::same(12), fill, Stroke::new(1.0, edge), StrokeKind::Inside);
+    glass::sheen(p, rect, 12.0);
+    let col = if checked { ACCENT } else { DIM };
+    glass::paint_badge(p, Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::splat(28.0)), icon, col);
+    // The tick in the corner.
+    let c = Pos2::new(rect.right() - 17.0, rect.top() + 17.0);
+    if checked {
+        p.circle_filled(c, 8.0, ACCENT);
+        Icon::Check.paint(p, Rect::from_center_size(c, Vec2::splat(11.0)), BG);
+    } else {
+        p.circle_stroke(c, 7.5, Stroke::new(1.3, glass_rgba(255, 255, 255, 70)));
+    }
+    let room = w - 20.0;
+    let t = p.layout(title.to_string(), FontId::proportional(13.0), if checked { TEXT } else { TEXT.gamma_multiply(0.85) }, room);
+    let s = p.layout(sub.to_string(), FontId::proportional(10.5), DIM, room);
+    let y = rect.top() + 44.0;
+    p.galley(Pos2::new(rect.left() + 10.0, y), t.clone(), TEXT);
+    p.galley(Pos2::new(rect.left() + 10.0, y + t.size().y + 1.0), s, DIM);
+    resp
+}
+
+/// One kind of fix in the list on the left: tick box (all of them), icon,
+/// name and how many are ticked. Returns (tick box changed, its value, picked).
+fn kind_row(ui: &mut egui::Ui, k: Kind, selected: bool, on: usize, total: usize, applied: usize, enabled: bool) -> (bool, bool, bool) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+    let hot = resp.hovered();
+    let p = ui.painter().clone();
+    if selected {
+        p.rect(rect, CornerRadius::same(8), glass::GLASS_SELECTED, Stroke::new(1.0, glass_rgba(57, 181, 224, 110)), StrokeKind::Inside);
+    } else if hot {
+        p.rect_filled(rect, CornerRadius::same(8), glass::GLASS_HOVER);
+    }
+    let mut all = total > 0 && on == total;
+    let boxr = Rect::from_center_size(Pos2::new(rect.left() + 15.0, rect.center().y), Vec2::splat(18.0));
+    let changed = ui
+        .put(boxr, egui::Checkbox::without_text(&mut all).indeterminate(on > 0 && on < total))
+        .on_hover_text("Tick or untick all of these")
+        .changed()
+        && enabled
+        && total > 0;
+    let col = if selected { ACCENT } else { DIM };
+    kind_icon(k).paint(&p, Rect::from_center_size(Pos2::new(rect.left() + 40.0, rect.center().y), Vec2::splat(15.0)), col);
+    // The count on the right, in a small pill.
+    let (count, count_col) = if applied > 0 && total == 0 { ("done".to_string(), GREEN) } else { (format!("{on}/{total}"), if on > 0 { ACCENT } else { DIM }) };
+    let cg = p.layout_no_wrap(count, FontId::proportional(11.0), count_col);
+    let pill = Rect::from_min_size(Pos2::new(rect.right() - cg.size().x - 20.0, rect.center().y - 9.0), Vec2::new(cg.size().x + 14.0, 18.0));
+    let [r, g, b, _] = count_col.to_array();
+    p.rect_filled(pill, CornerRadius::same(9), glass_rgba(r, g, b, 34));
+    p.galley(Pos2::new(pill.left() + 7.0, pill.center().y - cg.size().y / 2.0), cg, count_col);
+    let room = pill.left() - (rect.left() + 56.0) - 6.0;
+    fit_text(&p, Pos2::new(rect.left() + 56.0, rect.center().y), k.label(), FontId::proportional(13.0), if selected { Color32::WHITE } else { TEXT }, room);
+    (changed, all, resp.clicked())
+}
+
+/// A slim glowing progress bar.
+fn progress_line(ui: &mut egui::Ui, frac: f32, w: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 8.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(4), PANEL);
+    let f = frac.clamp(0.0, 1.0);
+    if f > 0.0 {
+        let done = Rect::from_min_size(rect.min, Vec2::new((w * f).max(8.0), rect.height()));
+        glass::glow(p, done.right_center(), 14.0, ACCENT, 90);
+        p.rect_filled(done, CornerRadius::same(4), ACCENT);
+    }
+}
+
+/// Before anything has been found: what the clean-up does, in three steps
+/// (or, while scanning, a broom sweeping round; after, "all tidy").
+fn clean_empty_state(ui: &mut egui::Ui, scanning: bool, scanned: bool, h: f32) {
+    ui.add_space((h * 0.5 - 120.0).max(8.0));
+    let (r, _) = ui.allocate_exact_size(Vec2::new(160.0, 96.0), Sense::hover());
+    let p = ui.painter();
+    let c = r.center();
+    let (icon, col) = if scanned && !scanning { (Icon::Check, GREEN) } else { (Icon::Broom, ACCENT) };
+    glass::glow(p, c, 110.0, col, 46);
+    for k in 0..3 {
+        p.circle_stroke(c, 40.0 + 14.0 * k as f32, Stroke::new(1.0, glass_rgba(255, 255, 255, 16 - 5 * k as u8)));
+    }
+    if scanning {
+        // A bright arc sweeping round the rings.
+        let t = ui.input(|i| i.time) as f32 * 2.2;
+        let pts: Vec<Pos2> = (0..=20).map(|j| {
+            let a = t + j as f32 * 0.06;
+            c + Vec2::new(a.cos(), a.sin()) * 54.0
+        }).collect();
+        p.add(egui::Shape::line(pts, Stroke::new(2.5, ACCENT)));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+    }
+    glass::paint_badge(p, Rect::from_center_size(c, Vec2::splat(58.0)), icon, col);
+    ui.add_space(12.0);
+    let (title, sub) = if scanning {
+        ("Looking through your music...", "Suggestions appear here when the scan finishes. Nothing is changed.")
+    } else if scanned {
+        ("All tidy", "Nothing to fix was found with the checks chosen above.")
+    } else {
+        ("Tidy up your music", "Choose what to look for above, then scan. You see every suggestion before anything changes.")
+    };
+    ui.label(RichText::new(title).size(17.0).strong().color(TEXT));
+    ui.label(RichText::new(sub).size(12.0).color(DIM));
+    if !scanning && !scanned {
+        ui.add_space(14.0);
+        // Scan, tick, apply.
+        let steps = [(Icon::Search, "1", "Scan"), (Icon::Check, "2", "Tick what you want"), (Icon::Magic, "3", "Apply")];
+        let gap = 34.0;
+        let widths: Vec<f32> = steps.iter().map(|(_, _, t)| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(12.5), TEXT).size().x + 58.0).collect();
+        let total = widths.iter().sum::<f32>() + gap * 2.0;
+        let (row, _) = ui.allocate_exact_size(Vec2::new(total, 34.0), Sense::hover());
+        let p = ui.painter();
+        let mut x = row.left();
+        for (k, ((icon, no, text), sw)) in steps.iter().zip(&widths).enumerate() {
+            let chip = Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(*sw, 34.0));
+            p.rect(chip, CornerRadius::same(17), glass::GLASS_CARD, Stroke::new(1.0, glass::GLASS_EDGE), StrokeKind::Inside);
+            glass::sheen(p, chip, 17.0);
+            let dot = Pos2::new(chip.left() + 17.0, chip.center().y);
+            p.circle_filled(dot, 11.0, glass_rgba(57, 181, 224, 50));
+            icon.paint(p, Rect::from_center_size(dot, Vec2::splat(12.0)), ACCENT);
+            p.text(Pos2::new(chip.left() + 34.0, chip.center().y), Align2::LEFT_CENTER, format!("{no}  {text}"), FontId::proportional(12.5), TEXT);
+            x += sw;
+            if k < 2 {
+                let mid = Pos2::new(x + gap / 2.0, row.center().y);
+                for d in [-5.0, 2.0] {
+                    p.line_segment([mid + Vec2::new(d - 2.0, -4.0), mid + Vec2::new(d + 2.0, 0.0)], Stroke::new(1.6, DIM));
+                    p.line_segment([mid + Vec2::new(d + 2.0, 0.0), mid + Vec2::new(d - 2.0, 4.0)], Stroke::new(1.6, DIM));
+                }
+                x += gap;
+            }
+        }
     }
 }

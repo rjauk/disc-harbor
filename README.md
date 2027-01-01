@@ -21,6 +21,8 @@ Windows · Linux · macOS</p>
 
 ![Disc Harbor: My Music on the left, the recorder's disc on the right](docs/screenshots/main.png)
 
+Frosted-glass panels over a softly lit background, with its own hand-drawn icons on every button and dialog: Disc Harbor is meant to be pleasant to look at as well as easy to use.
+
 ## Download
 
 Get the file for your computer from the **[latest release](https://github.com/rjauk/disc-harbor/releases/latest)**:
@@ -52,6 +54,8 @@ Get the file for your computer from the **[latest release](https://github.com/rj
 | **Name from album**: the disc's tracks matched to the album by their lengths | **Clean up library**: tick the fixes you want, then Apply |
 | ![Ripping a CD named from MusicBrainz](docs/screenshots/rip.png) | ![Recording a record from the line-in, cut into tracks](docs/screenshots/record.png) |
 | **Rip a CD** to FLAC, named from MusicBrainz | **Line in**: record a record or tape and cut it into tracks |
+| ![Settings, each group in its own card with an icon](docs/screenshots/settings.png) | ![Help, with the setup steps and tips](docs/screenshots/help.png) |
+| **Settings** in four tabs, each group in its own card | **Help**: getting started, what it can do, Hi-MD discs and support |
 
 ![Browsing My Music by cover art](docs/screenshots/covers.png)
 

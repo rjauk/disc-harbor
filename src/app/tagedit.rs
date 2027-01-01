@@ -497,7 +497,7 @@ impl App {
         let title = if multi { format!("Edit tags · {} tracks", self.tags.items.len()) } else { "Edit tags".to_string() };
         let mut save = false;
         let mut cancel = false;
-        egui::Window::new(title)
+        let shown = egui::Window::new(title)
             .id(egui::Id::unique("tag-editor"))
             .collapsible(false)
             .resizable(true)
@@ -528,15 +528,16 @@ impl App {
                         1 => "Save (1 track changed)".to_string(),
                         n => format!("Save ({n} tracks changed)"),
                     };
-                    if ui.add_enabled(jobs > 0, egui::Button::new(RichText::new(label).strong()).fill(ACCENT_DIM)).clicked() {
+                    if ui.add_enabled(jobs > 0, ibtn(Icon::Check, RichText::new(label).strong()).primary()).clicked() {
                         save = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.add(ibtn(Icon::Close, "Cancel")).clicked() {
                         cancel = true;
                     }
                     ui.label(RichText::new("Changed values are in amber. Saved changes can be undone with Clean up library › Undo last clean-up.").size(11.0).color(DIM));
                 });
             });
+        glass::title_icon(ctx, &shown, Icon::Label, ACCENT);
         if save {
             self.save_tags();
         }

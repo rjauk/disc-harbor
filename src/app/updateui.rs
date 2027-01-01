@@ -116,7 +116,7 @@ impl App {
     fn update_now_button(&mut self, ui: &mut egui::Ui, v: &str) {
         let busy = self.busy_with();
         let ok = busy.is_none() && self.update.run.is_none();
-        let b = ui.add_enabled(ok, egui::Button::new(RichText::new("Update now").color(BG).strong()).fill(ACCENT));
+        let b = ui.add_enabled(ok, ibtn(Icon::Download, RichText::new("Update now").strong()).primary());
         let b = b.on_hover_text(format!("Downloads Disc Harbor {v}, puts it in place of this copy and starts it again. Your music and settings are kept."));
         let b = match busy {
             Some(why) => b.on_disabled_hover_text(format!("Disc Harbor can update once nothing is going on: wait until {why} has finished.")),
@@ -204,7 +204,7 @@ impl App {
         };
         let mut open = true;
         let mut close = false;
-        egui::Window::new("A new version is available").open(&mut open).collapsible(false).resizable(false).default_width(420.0).anchor(egui::Align2::RIGHT_TOP, [-14.0, 64.0]).show(ctx, |ui| {
+        let shown = egui::Window::new("A new version is available").open(&mut open).collapsible(false).resizable(false).default_width(420.0).anchor(egui::Align2::RIGHT_TOP, [-14.0, 64.0]).show(ctx, |ui| {
             ui.label(RichText::new(format!("Disc Harbor {v} is out. You have {}.", update::CURRENT)).strong().color(TEXT));
             let how = if selfupdate::supported() {
                 "Update now downloads it, puts it in place of this copy and starts Disc Harbor again; your music and settings are kept. \
@@ -233,27 +233,27 @@ impl App {
             ui.horizontal(|ui| {
                 if selfupdate::supported() {
                     self.update_now_button(ui, &v);
-                    if ui.button("What's new").on_hover_text(update::RELEASES_URL).clicked() {
+                    if ui.add(ibtn(Icon::Sparkle, "What's new")).on_hover_text(update::RELEASES_URL).clicked() {
                         crate::install::open_web(update::RELEASES_URL);
                     }
-                } else if ui.add(egui::Button::new(RichText::new("Open the download page").color(BG).strong()).fill(ACCENT)).on_hover_text(update::RELEASES_URL).clicked() {
+                } else if ui.add(ibtn(Icon::Link, RichText::new("Open the download page").strong()).primary()).on_hover_text(update::RELEASES_URL).clicked() {
                     crate::install::open_web(update::RELEASES_URL);
                     close = true;
                 }
-                if ui.add_enabled(self.update.run.is_none(), egui::Button::new("Not now")).on_hover_text("Hide this until the next new version").clicked() {
+                if ui.add_enabled(self.update.run.is_none(), ibtn(Icon::Clock, "Not now")).on_hover_text("Hide this until the next new version").clicked() {
                     self.settings.update_skipped = v.clone();
                     self.settings.save();
                     close = true;
                 }
             });
         });
+        glass::title_icon(ctx, &shown, Icon::Update, GREEN);
         if !open || close {
             self.update.open = false;
         }
     }
 
     pub(super) fn update_settings(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Updates").strong());
         if ui
             .checkbox(&mut self.settings.update_check, "Tell me when a new version of Disc Harbor is out")
             .on_hover_text("Looks at the Disc Harbor page on GitHub once a day. Nothing about you or your music is sent.")
@@ -263,7 +263,7 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("You have version {}.", update::CURRENT)).color(DIM));
-            if ui.add_enabled(self.update.rx.is_none(), egui::Button::new("Check now").small()).clicked() {
+            if ui.add_enabled(self.update.rx.is_none(), ibtn(Icon::Refresh, "Check now").small()).clicked() {
                 self.start_update_check(true);
             }
             if let Some(v) = self.update_available().map(str::to_owned) {

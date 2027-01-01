@@ -1,11 +1,18 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.21
+## What's new in 0.1.22
+
+- **A new look.** Disc Harbor has been redesigned: frosted-glass panels float over a softly lit background with faint disc-track rings, and the recorder logo glows beside the title. Every button now has its own hand-drawn icon (a pencil to rename, a bin to delete, a paper plane to send, arrows to move tracks), and the big **Send** button and the status light glow. With no recorder connected, the right-hand panel shows a picture of the recorder with a disc on its way in.
+- **Clean up library, redesigned.** What to look for is now a row of tiles that light up when chosen. Before the first scan, the three steps (Scan, Tick what you want, Apply) are shown. Results are listed by kind with an icon and a ticked count beside each.
+- **Settings and Help, redesigned.** Both have a heading with an icon, tabs with icons, and each group in its own card with an icon badge. In Help, setup steps are numbered circles and every feature in "What it can do" has its own icon and Guide link. Close them with the × or Esc.
+- **Dialogs with icons.** Rename, delete, erase, the Recycle Bin warning, tag editing, the Label maker and the other windows show an icon for what they do, and their buttons have icons too.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.22 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
+
+## What was new in 0.1.21
 
 - **On a Mac, Hi-MD discs are "MP3 as is" and viewing only, by default.** Tests on macOS 26 showed that macOS doesn't let programs take the recorder over for its signing commands, even for the administrator. Without those, PCM, ATRAC3plus, LP2 and LP4 can't be written, and Platinum MD's Direct USB mode stalls the same way. So on a Mac those formats are no longer offered and there's no password prompt. You can still see Hi-MD discs, rename and edit their tracks, copy tracks back to the Mac, and write MP3 files as they are. Write the other formats from Windows or Linux.
 - **An experiment switch for newer macOS versions.** **Settings › Sending to disc › Experiment: Hi-MD Direct USB (Mac)** turns the Direct USB route back on, so it can be tried again when Apple releases new versions of macOS. It's off by default.
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.21 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
 
 ## What was new in 0.1.20
 

@@ -37,7 +37,7 @@ Click a track to select it; Ctrl-click adds or removes one, and Shift-click sele
 
 - **Rename** (or F2, or double-click a track): change a track's title.
 - **Name from album...**: look the album up on MusicBrainz and name every track from it. A Hi-MD disc keeps accents.
-- **Move up** and **Move down**: change a track's place on the disc.
+- **↑** and **↓** (the arrow buttons): change a track's place on the disc.
 - **Delete** (or the Del key): take the selected tracks off the disc. This can't be undone. When the deleted tracks were the last ones added, their space comes back straight away. The space of a track further up comes back once the tracks after it are deleted too, or the disc is erased: the music sits in one file on a Hi-MD disc, and Disc Harbor adds new tracks at its end.
 - **Make group**: put tracks that sit together into a named group. Its name is shown above them. **Ungroup** takes the selected tracks' group away (the tracks stay).
 - **Save to PC**: copy the selected tracks to a folder on this computer. PCM tracks are saved as WAV files, LP2 and LP4 as ATRAC3 WAV files, ATRAC3plus (Hi-SP, Hi-LP) as OMA files and MP3 tracks as the MP3 they were. This works with any Hi-MD recorder, for tracks recorded on the recorder and tracks sent from Disc Harbor.

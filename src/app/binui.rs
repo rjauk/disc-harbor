@@ -53,9 +53,9 @@ impl App {
         let label = match &self.clean.bin {
             Bin::Counting(_) => "Looking in the Recycle Bin...".to_string(),
             Bin::Emptying { files, gone, .. } => format!("Emptying: {gone} of {files}..."),
-            _ => "🗑 Empty Recycle Bin...".to_string(),
+            _ => "Empty Recycle Bin...".to_string(),
         };
-        if ui.add_enabled(enabled && !self.bin_busy() && !self.settings.folders.is_empty(), egui::Button::new(label).small()).on_hover_text(tip).clicked() {
+        if ui.add_enabled(enabled && !self.bin_busy() && !self.settings.folders.is_empty(), ibtn(Icon::Delete, label).small().color(RED)).on_hover_text(tip).clicked() {
             self.count_bin();
         }
     }
@@ -141,10 +141,18 @@ impl App {
         let (n, size) = (*files, size_text(*bytes));
         let places: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
         let (mut go, mut cancel) = (false, false);
-        let resp = egui::Modal::new(egui::Id::unique("empty-recycle-bin")).show(ctx, |ui| {
+        let resp = egui::Modal::new(egui::Id::unique("empty-recycle-bin")).frame(glass::modal_frame()).show(ctx, |ui| {
             ui.set_width(480.0);
-            ui.label(RichText::new("Empty the Recycle Bin?").size(16.0).strong().color(TEXT));
-            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                glass::badge(ui, Icon::Delete, 42.0, RED);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.add_space(2.0);
+                    ui.label(RichText::new("Empty the Recycle Bin?").size(17.0).strong().color(TEXT));
+                    ui.label(RichText::new(format!("{n} file{}, {size}", if n == 1 { "" } else { "s" })).size(12.0).color(DIM));
+                });
+            });
+            ui.add_space(8.0);
             ui.label(format!(
                 "This deletes the {n} file{} ({size}) in Disc Harbor's Recycle Bin, the \"{}\" folder, for good.",
                 if n == 1 { "" } else { "s" },
@@ -170,14 +178,14 @@ impl App {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let label = format!("🗑 Delete {n} file{} for good", if n == 1 { "" } else { "s" });
-                if ui.add(egui::Button::new(RichText::new(label).strong().color(egui::Color32::WHITE)).fill(RED.gamma_multiply(0.75))).clicked() {
+                let label = format!("Delete {n} file{} for good", if n == 1 { "" } else { "s" });
+                if ui.add(ibtn(Icon::Delete, RichText::new(label).strong()).fill(RED.gamma_multiply(0.85)).color(egui::Color32::WHITE)).clicked() {
                     go = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.add(ibtn(Icon::Close, "Cancel")).clicked() {
                     cancel = true;
                 }
-                if ui.small_button("Open the Recycle Bin").on_hover_text("Look at what's in it first").clicked() {
+                if ui.add(ibtn(Icon::Folder, "Open the Recycle Bin").small()).on_hover_text("Look at what's in it first").clicked() {
                     if let Some(d) = dirs.first() {
                         crate::himd::open_in_file_browser(d);
                     }

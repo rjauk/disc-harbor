@@ -190,7 +190,7 @@ impl App {
     /// The "Label maker..." button on the recorder's tab.
     pub(super) fn jcard_button(&mut self, ui: &mut egui::Ui, has_tracks: bool) {
         if ui
-            .add_enabled(has_tracks, egui::Button::new("Label maker..."))
+            .add_enabled(has_tracks, ibtn(Icon::Label, "Label maker...").small())
             .on_hover_text("Make a printed insert for this disc's case (the cover, the spine and the track list) and stick-on labels for the disc itself, filled in from the disc")
             .on_disabled_hover_text("The disc has no tracks yet")
             .clicked()
@@ -569,7 +569,7 @@ impl App {
     fn jcard_editor(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let room = ctx.content_rect().size();
-        egui::Window::new("Label maker")
+        let shown = egui::Window::new("Label maker")
             .id(egui::Id::unique("jcard-editor"))
             .open(&mut open)
             .collapsible(false)
@@ -585,7 +585,9 @@ impl App {
                         (Mode::Label, "Disc label", "Stick-on labels for the disc: the main label and two small ones for the shutter and the recess beside it"),
                     ];
                     for (m, name, about) in modes {
-                        if ui.selectable_label(j.mode == m, RichText::new(name).size(15.0).strong()).on_hover_text(about).clicked() && j.mode != m {
+                        let icon = if m == Mode::Card { Icon::Tape } else { Icon::Disc };
+                        let on = j.mode == m;
+                        if ui.add(ibtn(icon, RichText::new(name).size(14.5).strong()).selected(on).frame(on)).on_hover_text(about).clicked() && j.mode != m {
                             j.mode = m;
                             j.note = None;
                             j.sheet_labels = m == Mode::Label;
@@ -645,6 +647,7 @@ impl App {
                     });
                 });
             });
+        glass::title_icon(ctx, &shown, Icon::Label, ACCENT);
         if !open {
             self.jcard.open = false;
             self.save_jcard_design();
@@ -1123,7 +1126,7 @@ impl App {
     fn jcard_sheet(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let room = ctx.content_rect().size();
-        egui::Window::new("Print sheet")
+        let shown = egui::Window::new("Print sheet")
             .id(egui::Id::unique("jcard-sheet"))
             .open(&mut open)
             .collapsible(false)
@@ -1241,6 +1244,7 @@ impl App {
                     ui.vertical(|ui| self.jcard_page_preview(ui, h - 30.0));
                 });
             });
+        glass::title_icon(ctx, &shown, Icon::File, ACCENT);
         if !open {
             self.jcard.sheet_open = false;
         }

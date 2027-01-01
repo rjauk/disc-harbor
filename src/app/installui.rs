@@ -38,7 +38,7 @@ impl App {
         }
         let mut open = true;
         let mut close = false;
-        egui::Window::new("Install Disc Harbor").open(&mut open).collapsible(false).resizable(false).default_width(470.0).anchor(egui::Align2::CENTER_CENTER, [0.0, -60.0]).show(ctx, |ui| {
+        let shown = egui::Window::new("Install Disc Harbor").open(&mut open).collapsible(false).resizable(false).default_width(470.0).anchor(egui::Align2::CENTER_CENTER, [0.0, -60.0]).show(ctx, |ui| {
             if let Some(exe) = self.install.done.clone() {
                 ui.label(RichText::new("Disc Harbor is installed.").strong().color(GREEN));
                 ui.label(RichText::new(format!(
@@ -64,6 +64,7 @@ impl App {
                 ui.label(RichText::new(n).size(12.0).color(*c));
             }
         });
+        glass::title_icon(ctx, &shown, Icon::Download, ACCENT);
         if !open || close {
             self.install.open = false;
         }
@@ -128,7 +129,6 @@ impl App {
         if !cfg!(target_os = "windows") {
             return;
         }
-        ui.label(RichText::new("This computer").strong());
         if install::running_installed() {
             let dir = install::install_dir().map(|d| d.display().to_string()).unwrap_or_default();
             ui.label(RichText::new(format!("Installed in {dir}. Version {}.", env!("CARGO_PKG_VERSION"))).size(12.0).color(DIM));
@@ -146,7 +146,7 @@ impl App {
             let here = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
             ui.label(RichText::new(format!("Running from {here}, not installed.")).size(12.0).color(DIM));
             let label = if install::is_installed() { "Update the installed copy..." } else { "Install on this computer..." };
-            if ui.button(label).clicked() {
+            if ui.add(ibtn(Icon::Download, label).small()).clicked() {
                 self.install.open = true;
             }
         }
