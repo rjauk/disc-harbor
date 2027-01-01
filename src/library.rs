@@ -285,6 +285,10 @@ pub struct Settings {
     pub update_latest: String,
     /// The version whose notice was hidden with "Not now".
     pub update_skipped: String,
+    /// Experiment (Mac only): try writing PCM and the ATRAC formats to Hi-MD
+    /// discs by taking the recorder over directly over USB. Off by default:
+    /// macOS 26 doesn't allow it, so a Mac writes "MP3 as is" only.
+    pub mac_direct_usb: bool,
 }
 
 impl Default for Settings {
@@ -323,6 +327,7 @@ impl Default for Settings {
             update_checked: 0,
             update_latest: String::new(),
             update_skipped: String::new(),
+            mac_direct_usb: false,
         }
     }
 }

@@ -1,10 +1,15 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.20
+## What's new in 0.1.21
+
+- **On a Mac, Hi-MD discs are "MP3 as is" and viewing only, by default.** Tests on macOS 26 showed that macOS doesn't let programs take the recorder over for its signing commands, even for the administrator. Without those, PCM, ATRAC3plus, LP2 and LP4 can't be written, and Platinum MD's Direct USB mode stalls the same way. So on a Mac those formats are no longer offered and there's no password prompt. You can still see Hi-MD discs, rename and edit their tracks, copy tracks back to the Mac, and write MP3 files as they are. Write the other formats from Windows or Linux.
+- **An experiment switch for newer macOS versions.** **Settings › Sending to disc › Experiment: Hi-MD Direct USB (Mac)** turns the Direct USB route back on, so it can be tried again when Apple releases new versions of macOS. It's off by default.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.21 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
+
+## What was new in 0.1.20
 
 - **Hi-MD writing on a Mac: a new way of reaching the recorder.** The USB helper now takes the recorder over with Apple's newer USB toolkit (IOUSBHost) instead of the older one that macOS 26 kept refusing. The new toolkit can set the recorder up so that macOS's own storage driver isn't allowed back on it, which is what defeated the last attempts, and it then opens the recorder's connection for Disc Harbor alone. If that toolkit can't open the recorder at all, the helper falls back to the old way. Every step goes into the Hi-MD log as before, and afterwards the helper waits for macOS to take the recorder back so the disc mounts again.
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.20 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
 
 ## What was new in 0.1.19
 

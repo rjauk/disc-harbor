@@ -25,11 +25,11 @@ What works on a Mac
 -------------------
 Everything (including ripping CDs) except the Windows-only parts: recording
 another app's sound (record from a line-in or USB deck instead), the USB driver
-set-up (not needed on a Mac). Writing PCM and ATRAC to Hi-MD discs works
-too: macOS asks for an administrator's password for it, and the disc
-disappears from Finder for a few seconds at the start and end of each
-batch while Disc Harbor talks to the recorder directly. "MP3 as is"
-needs no password.
+set-up (not needed on a Mac). Also not on a Mac for now: writing PCM and
+ATRAC to Hi-MD discs. macOS doesn't let programs send the recorder's signing
+commands at the moment, so Hi-MD discs take "MP3 as is" only (viewing,
+renaming and copying tracks back work too). An experiment switch in
+Settings > Sending to disc lets you try the rest on newer macOS versions.
 
 Updates
 -------

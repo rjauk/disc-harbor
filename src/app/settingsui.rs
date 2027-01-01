@@ -217,6 +217,41 @@ impl App {
                 self.settings.save();
             }
         });
+        if cfg!(target_os = "macos") {
+            self.mac_direct_usb_setting(ui);
+        }
+    }
+
+    /// Mac only: the Direct USB experiment for Hi-MD writing.
+    fn mac_direct_usb_setting(&mut self, ui: &mut egui::Ui) {
+        Self::settings_heading(ui, "Experiment: Hi-MD Direct USB (Mac)", false);
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "On a Mac, Hi-MD discs take \"MP3 as is\" only. Writing PCM and the ATRAC formats needs the recorder's own signing commands, \
+                     sent by taking the recorder over directly over USB, and macOS 26 doesn't allow that. Switch this on to try it on another \
+                     macOS version: macOS will ask for an administrator's password, the disc disappears from Finder for a few seconds, and every \
+                     step goes into the Hi-MD log. Try it with a disc whose music you have elsewhere.",
+                )
+                .size(12.0)
+                .color(DIM),
+            )
+            .wrap(),
+        );
+        if ui
+            .checkbox(&mut self.settings.mac_direct_usb, "Offer PCM and the ATRAC formats for Hi-MD discs (Direct USB, experimental)")
+            .changed()
+        {
+            self.settings.save();
+            crate::himd_write::set_mac_direct_usb(self.settings.mac_direct_usb);
+            crate::activity::info("Settings", format!("Hi-MD Direct USB experiment {}", if self.settings.mac_direct_usb { "on" } else { "off" }));
+            if !self.himd_mode.writable_here() {
+                self.himd_mode = crate::himd_write::HimdMode::first_choice();
+            }
+        }
+        if self.settings.mac_direct_usb {
+            ui.label(RichText::new("On. On macOS 26, writing will still stop when macOS refuses the recorder's connection.").size(12.0).color(AMBER));
+        }
     }
 
     fn settings_rip(&mut self, ui: &mut egui::Ui) {

@@ -103,14 +103,27 @@ impl HimdMode {
     /// Can this format be written on this computer? MP3s only need the
     /// disc's files (they aren't signed), so they work everywhere; the
     /// others need the recorder's signing commands, which Disc Harbor sends
-    /// on Windows, Linux and macOS.
+    /// on Windows and Linux, and on a Mac only with the Direct USB
+    /// experiment switched on (macOS 26 doesn't allow it).
     pub fn writable_here(self) -> bool {
-        self == HimdMode::Mp3 || cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos"))
+        self == HimdMode::Mp3 || cfg!(any(target_os = "windows", target_os = "linux")) || (cfg!(target_os = "macos") && mac_direct_usb())
     }
     /// The format to start with: PCM where it can be written, otherwise MP3.
     pub fn first_choice() -> HimdMode {
         if HimdMode::Pcm.writable_here() { HimdMode::Pcm } else { HimdMode::Mp3 }
     }
+}
+
+static MAC_DIRECT_USB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The Mac "Direct USB" experiment (Settings): whether PCM and the ATRAC
+/// formats are offered for Hi-MD discs on a Mac.
+pub fn mac_direct_usb() -> bool {
+    MAC_DIRECT_USB.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_mac_direct_usb(on: bool) {
+    MAC_DIRECT_USB.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Can this file go onto a Hi-MD disc as it is (an MP3)?

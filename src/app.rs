@@ -38,6 +38,11 @@ mod farewellui;
 // Palette (original design).
 /// Where people can support the project.
 const COFFEE_URL: &str = "https://buymeacoffee.com/rjauk";
+/// Why a Mac writes Hi-MD discs in "MP3 as is" only (unless the Direct USB
+/// experiment is on).
+const MAC_HIMD_MP3_ONLY: &str = "On a Mac, Hi-MD discs take \"MP3 as is\" only: PCM and the ATRAC formats need the recorder's own signing commands, \
+     which macOS doesn't let programs send over USB at the moment. Write those from Windows or Linux. \
+     (To try it on a newer macOS, turn on the Direct USB experiment in Settings > Sending to disc.)";
 /// Where people report bugs and ask for features.
 const ISSUES_URL: &str = "https://github.com/rjauk/disc-harbor/tree/main#reporting-bugs-and-asking-for-features";
 
@@ -428,6 +433,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<ScreenshotPlan>) -> Self {
         setup_style(&cc.egui_ctx);
         let settings = Settings::load();
+        crate::himd_write::set_mac_direct_usb(settings.mac_direct_usb);
         // The activity log (not for screenshots, which are only pictures).
         if shot.is_none() {
             crate::activity::init(crate::activity::Level::from_u8(settings.log_level));
@@ -2055,6 +2061,14 @@ impl App {
             self.error("Wait for the current transfer to finish");
             return;
         }
+        if cfg!(target_os = "macos") && !hw::mac_direct_usb() {
+            // Finishing is signed by the recorder, which needs Direct USB on a Mac.
+            self.error(
+                "Finishing a Hi-MD disc needs the recorder's own signing commands, which macOS doesn't let programs send at the moment. \
+                 Finish it from Windows or Linux (plug the recorder in there and press Finish the disc), or turn on the Direct USB experiment in Settings > Sending to disc.",
+            );
+            return;
+        }
         let Some(root) = self.dev.himd.as_ref().map(|d| d.root.clone()) else { return };
         self.dev.himd_busy = true;
         self.dev.busy = Some("Finishing the Hi-MD disc".into());
@@ -2127,7 +2141,11 @@ impl App {
         let Some(disc) = &self.dev.himd else { return };
         let mode = self.himd_mode;
         if !mode.writable_here() {
-            self.error(format!("{} onto Hi-MD discs needs Windows or Linux for now. On this computer, choose \"MP3 as is\" to put MP3 files on the disc.", mode.short()));
+            if cfg!(target_os = "macos") {
+                self.error(format!("{} onto Hi-MD discs isn't possible on a Mac for now. {MAC_HIMD_MP3_ONLY}", mode.short()));
+            } else {
+                self.error(format!("{} onto Hi-MD discs needs Windows or Linux for now. On this computer, choose \"MP3 as is\" to put MP3 files on the disc.", mode.short()));
+            }
             return;
         }
         if self.dev.himd_busy {
@@ -3639,6 +3657,8 @@ impl App {
                     }
                     r.on_disabled_hover_text(if m.writable_here() {
                         encoder_help()
+                    } else if cfg!(target_os = "macos") {
+                        MAC_HIMD_MP3_ONLY
                     } else {
                         "Windows and Linux only for now: this format is signed with the recorder's own commands, which Disc Harbor can send there. MP3s need no signing, so \"MP3 as is\" works here."
                     });
@@ -3682,7 +3702,11 @@ impl App {
         let tip = if !crate::himd_write::available() {
             "Disc Harbor's Hi-MD writer (disc-harbor-himd) is missing from the program's folder. Download Disc Harbor again and keep all its files together."
         } else if !self.himd_mode.writable_here() {
-            "This format needs Windows or Linux for now; choose \"MP3 as is\" to put MP3 files on the disc"
+            if cfg!(target_os = "macos") {
+                MAC_HIMD_MP3_ONLY
+            } else {
+                "This format needs Windows or Linux for now; choose \"MP3 as is\" to put MP3 files on the disc"
+            }
         } else if self.dev.himd_busy {
             "Wait for the current transfer to finish"
         } else if n == 0 {
@@ -4341,11 +4365,14 @@ impl App {
                      Disc Harbor's Hi-MD writer encrypts and signs the tracks the way the recorder expects (based on the open-source himd-js library). \
                      Linux may ask for your password the first time, unless you added the USB permission rule when installing (run install.sh again to add it). \
                      Hi-MD writing on Linux is new, so try it first with a disc whose music you have elsewhere."
+                } else if cfg!(target_os = "macos") && crate::himd_write::mac_direct_usb() {
+                    "Direct USB experiment on: PCM and the ATRAC formats are offered. For those macOS asks for an administrator's password, and the disc disappears \
+                     from Finder for a few seconds while Disc Harbor tries to talk to the recorder directly. On macOS 26 this doesn't work yet (macOS refuses the \
+                     connection); it's here for trying on other macOS versions. \"MP3 as is\" works as usual. Turn the experiment off in Settings > Sending to disc."
                 } else if cfg!(target_os = "macos") {
-                    "Select music on the left, pick a format in the middle and press Send: \
-                     Disc Harbor's Hi-MD writer encrypts and signs the tracks the way the recorder expects (based on the open-source himd-js library). \
-                     For PCM and the ATRAC formats macOS asks for an administrator's password, and the disc disappears from Finder for a few seconds at the start and end while the writer talks to the recorder directly. \
-                     \"MP3 as is\" needs no password. Hi-MD writing on a Mac is brand new, so try it first with a disc whose music you have elsewhere."
+                    "Disc Harbor can show what's on this disc, rename it and its tracks, copy them back to the Mac, and put MP3 files on it as they are (\"MP3 as is\"). \
+                     PCM and the ATRAC formats need the recorder's own signing commands, which macOS doesn't let programs send over USB at the moment, \
+                     so write those from Windows or Linux. A standard MiniDisc (not formatted as Hi-MD) puts the recorder in Net MD mode, which works on a Mac too."
                 } else {
                     "Disc Harbor can show what's on this disc, rename it and its tracks, and put MP3 files on it as they are (\"MP3 as is\"). \
                      PCM and the ATRAC formats are signed with the recorder's own commands, which Disc Harbor sends on Windows and Linux, so those need one of those for now. \
