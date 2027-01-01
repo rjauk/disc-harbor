@@ -192,6 +192,203 @@ fn uuid(b: [u8; 16]) -> CfType {
 const DEVICE_USER_CLIENT: [u8; 16] = [0x9d, 0xc7, 0xb7, 0x80, 0x9e, 0xc0, 0x11, 0xd4, 0xa5, 0x4f, 0x00, 0x0a, 0x27, 0x05, 0x28, 0x61];
 const PLUGIN_INTERFACE: [u8; 16] = [0xc2, 0x44, 0xe8, 0x58, 0x10, 0x9c, 0x11, 0xd4, 0x91, 0xd4, 0x00, 0x50, 0xe4, 0xc6, 0x42, 0x6f];
 const DEVICE_INTERFACE: [u8; 16] = [0xa3, 0x3c, 0xf0, 0x47, 0x4b, 0x5b, 0x48, 0xe2, 0xb5, 0x7d, 0x02, 0x07, 0xfc, 0xea, 0xe1, 0x3b];
+/// kIOUSBInterfaceUserClientTypeID and kIOUSBInterfaceInterfaceID500 (IOUSBLib.h).
+const INTERFACE_USER_CLIENT: [u8; 16] = [0x2d, 0x97, 0x86, 0xc6, 0x9e, 0xf3, 0x11, 0xd4, 0xad, 0x51, 0x00, 0x0a, 0x27, 0x05, 0x28, 0x61];
+const INTERFACE_INTERFACE: [u8; 16] = [0x6c, 0x0d, 0x38, 0xc3, 0xb0, 0x93, 0x4e, 0xa7, 0x80, 0x9b, 0x09, 0xfb, 0x5d, 0xdd, 0xac, 0x16];
+
+/// IOUSBInterfaceInterface500's function table (IOUSBLib.h) up to
+/// ClearPipeStallBothEnds; entries not used here are placeholders so the
+/// rest line up.
+#[repr(C)]
+struct UsbInterfaceVt {
+    _reserved: *mut c_void,
+    _query_interface: usize,
+    _add_ref: usize,
+    release: unsafe extern "C" fn(this: *mut c_void) -> u32,
+    _create_async_event_source: usize,
+    _get_async_event_source: usize,
+    _create_async_port: usize,
+    _get_async_port: usize,
+    open: unsafe extern "C" fn(this: *mut c_void) -> i32,
+    close: unsafe extern "C" fn(this: *mut c_void) -> i32,
+    _class_to_number: [usize; 9],
+    get_num_endpoints: unsafe extern "C" fn(this: *mut c_void, n: *mut u8) -> i32,
+    _location_to_control_async: [usize; 6],
+    get_pipe_properties: unsafe extern "C" fn(this: *mut c_void, pipe: u8, direction: *mut u8, number: *mut u8, kind: *mut u8, max_packet: *mut u16, interval: *mut u8) -> i32,
+    _status_to_isoch_write: [usize; 10],
+    control_request_to: unsafe extern "C" fn(this: *mut c_void, pipe: u8, req: *mut DevRequestTo) -> i32,
+    _control_async_to: usize,
+    read_pipe_to: unsafe extern "C" fn(this: *mut c_void, pipe: u8, buf: *mut c_void, size: *mut u32, no_data_ms: u32, done_ms: u32) -> i32,
+    write_pipe_to: unsafe extern "C" fn(this: *mut c_void, pipe: u8, buf: *const c_void, size: u32, no_data_ms: u32, done_ms: u32) -> i32,
+    _async_to: [usize; 3],
+    open_seize: unsafe extern "C" fn(this: *mut c_void) -> i32,
+    clear_pipe_stall_both_ends: unsafe extern "C" fn(this: *mut c_void, pipe: u8) -> i32,
+}
+
+/// IOUSBDevRequestTO (IOKit/usb/USB.h).
+#[repr(C)]
+struct DevRequestTo {
+    request_type: u8,
+    request: u8,
+    value: u16,
+    index: u16,
+    length: u16,
+    data: *mut c_void,
+    done: u32,
+    no_data_ms: u32,
+    done_ms: u32,
+}
+
+const _: () = {
+    let w = std::mem::size_of::<usize>();
+    assert!(std::mem::offset_of!(UsbInterfaceVt, open) == 8 * w);
+    assert!(std::mem::offset_of!(UsbInterfaceVt, close) == 9 * w);
+    assert!(std::mem::offset_of!(UsbInterfaceVt, get_num_endpoints) == 19 * w);
+    assert!(std::mem::offset_of!(UsbInterfaceVt, get_pipe_properties) == 26 * w);
+    assert!(std::mem::offset_of!(UsbInterfaceVt, control_request_to) == 37 * w);
+    assert!(std::mem::offset_of!(UsbInterfaceVt, read_pipe_to) == 39 * w);
+    assert!(std::mem::offset_of!(UsbInterfaceVt, write_pipe_to) == 40 * w);
+    assert!(std::mem::offset_of!(UsbInterfaceVt, open_seize) == 44 * w);
+    assert!(std::mem::offset_of!(UsbInterfaceVt, clear_pipe_stall_both_ends) == 45 * w);
+};
+
+const PIPE_STALLED: i32 = 0xe000_404f_u32 as i32;
+const TRANSACTION_TIMED_OUT: i32 = 0xe000_4051_u32 as i32;
+const TIMED_OUT: i32 = 0xe000_02d6_u32 as i32;
+const ABORTED: i32 = 0xe000_02eb_u32 as i32;
+
+/// One of the recorder's interfaces opened directly through IOKit (the way
+/// in if the USB library can't claim it). Closed and released when dropped.
+struct OwnInterface {
+    raw: *mut c_void,
+    opened: bool,
+    /// Endpoint address to IOKit pipe number.
+    pipes: Vec<(u8, u8)>,
+}
+
+impl OwnInterface {
+    /// Open the interface, saying how each step went in `say`.
+    fn open(dev: &Service, number: i64, say: &mut Vec<String>) -> Option<OwnInterface> {
+        let Some(intf) = children(dev.0).into_iter().find(|c| number_of(c) == Some(number) && class_of(c.0).contains("Interface")) else {
+            say.push(format!("interface {number} isn't in the registry"));
+            return None;
+        };
+        say.push(format!("interface {number} is entry {:#x} ({})", intf.id(), class_of(intf.0)));
+        let mut plugin: *mut *mut PlugIn = std::ptr::null_mut();
+        let mut score = 0;
+        let r = unsafe { IOCreatePlugInInterfaceForService(intf.0, uuid(INTERFACE_USER_CLIENT), uuid(PLUGIN_INTERFACE), &mut plugin, &mut score) };
+        say.push(format!("connection {r:#x}"));
+        if r != 0 || plugin.is_null() {
+            return None;
+        }
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        let q = unsafe { ((**plugin).query_interface)(plugin.cast(), CFUUIDGetUUIDBytes(uuid(INTERFACE_INTERFACE)), &mut raw) };
+        unsafe { ((**plugin).release)(plugin.cast()) };
+        say.push(format!("functions {q:#x}"));
+        if q != 0 || raw.is_null() {
+            return None;
+        }
+        let mut me = OwnInterface { raw, opened: false, pipes: Vec::new() };
+        let mut o = unsafe { (me.vt().open)(raw) };
+        say.push(format!("open {o:#x}"));
+        if o != 0 {
+            o = unsafe { (me.vt().open_seize)(raw) };
+            say.push(format!("open, insisting {o:#x}"));
+        }
+        if o != 0 {
+            return None;
+        }
+        me.opened = true;
+        let mut n = 0u8;
+        unsafe { (me.vt().get_num_endpoints)(raw, &mut n) };
+        for pipe in 1..=n {
+            let (mut dir, mut num, mut kind, mut max, mut interval) = (0u8, 0u8, 0u8, 0u16, 0u8);
+            if unsafe { (me.vt().get_pipe_properties)(raw, pipe, &mut dir, &mut num, &mut kind, &mut max, &mut interval) } == 0 {
+                let address = num | if dir == 1 { 0x80 } else { 0 };
+                me.pipes.push((address, pipe));
+            }
+        }
+        say.push(format!("pipes {:x?}", me.pipes));
+        Some(me)
+    }
+
+    fn vt(&self) -> &UsbInterfaceVt {
+        unsafe { &**(self.raw as *mut *mut UsbInterfaceVt) }
+    }
+
+    fn pipe(&self, ep: u8) -> u8 {
+        self.pipes.iter().find(|p| p.0 == ep).map(|p| p.1).unwrap_or(0)
+    }
+
+    fn judge<T>(r: i32, done: impl FnOnce() -> T) -> Got<T> {
+        match r {
+            0 => Got::Done(done()),
+            PIPE_STALLED => Got::Stall,
+            TRANSACTION_TIMED_OUT | TIMED_OUT | ABORTED => Got::Late,
+            r => Got::Broken(format!("IOKit error {r:#x}")),
+        }
+    }
+
+    fn write(&self, ep: u8, data: &[u8], timeout: Duration) -> Got<usize> {
+        let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+        let r = unsafe { (self.vt().write_pipe_to)(self.raw, self.pipe(ep), data.as_ptr().cast(), data.len() as u32, ms, ms) };
+        Self::judge(r, || data.len())
+    }
+
+    fn read(&self, ep: u8, len: usize, timeout: Duration) -> Got<Vec<u8>> {
+        let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+        let mut buf = vec![0u8; len];
+        let mut size = len as u32;
+        let r = unsafe { (self.vt().read_pipe_to)(self.raw, self.pipe(ep), buf.as_mut_ptr().cast(), &mut size, ms, ms) };
+        Self::judge(r, || {
+            buf.truncate(size as usize);
+            buf
+        })
+    }
+
+    fn clear(&self, ep: u8) -> i32 {
+        unsafe { (self.vt().clear_pipe_stall_both_ends)(self.raw, self.pipe(ep)) }
+    }
+
+    fn class_out(&self, request: u8, index: u16) -> i32 {
+        let mut req = DevRequestTo {
+            request_type: 0x21, // host to device, class, interface
+            request,
+            value: 0,
+            index,
+            length: 0,
+            data: std::ptr::null_mut(),
+            done: 0,
+            no_data_ms: 5000,
+            done_ms: 5000,
+        };
+        unsafe { (self.vt().control_request_to)(self.raw, 0, &mut req) }
+    }
+}
+
+impl Drop for OwnInterface {
+    fn drop(&mut self) {
+        unsafe {
+            if self.opened {
+                (self.vt().close)(self.raw);
+            }
+            (self.vt().release)(self.raw);
+        }
+    }
+}
+
+/// Try opening one of the device's interfaces directly and say how each
+/// step went (then close it again for the USB library to claim), so a
+/// refusal shows exactly where it comes from.
+fn probe_interface(dev: &Service, number: i64) -> String {
+    let mut say = Vec::new();
+    drop(OwnInterface::open(dev, number, &mut say));
+    say.join(", ")
+}
+
+fn number_of(s: &Service) -> Option<i64> {
+    number(s.0, "bInterfaceNumber")
+}
 
 /// A CoreFoundation string for a registry key (released when dropped).
 struct Key(CfType);
@@ -1063,16 +1260,27 @@ enum Fault {
 
 /// The recorder's mass-storage interface, taken over.
 struct Bot {
-    iface: nusb::Interface,
+    link: Link,
     number: u8,
     ep_in: u8,
     ep_out: u8,
     tag: u32,
 }
 
+/// How the helper reaches the recorder's interface: through the USB
+/// library, or directly through IOKit when the library can't claim it.
+enum Link {
+    Library(nusb::Interface),
+    Direct(OwnInterface),
+}
+
 impl Bot {
     fn send(&self, data: Vec<u8>, timeout: Duration) -> Got<usize> {
-        let mut q = self.iface.bulk_out_queue(self.ep_out);
+        let iface = match &self.link {
+            Link::Library(i) => i,
+            Link::Direct(d) => return d.write(self.ep_out, &data, timeout),
+        };
+        let mut q = iface.bulk_out_queue(self.ep_out);
         q.submit(data);
         match wait_out(&mut q, timeout) {
             None => Got::Late,
@@ -1085,7 +1293,11 @@ impl Bot {
     }
 
     fn recv(&self, len: usize, timeout: Duration) -> Got<Vec<u8>> {
-        let mut q = self.iface.bulk_in_queue(self.ep_in);
+        let iface = match &self.link {
+            Link::Library(i) => i,
+            Link::Direct(d) => return d.read(self.ep_in, len, timeout),
+        };
+        let mut q = iface.bulk_in_queue(self.ep_in);
         q.submit(nusb::transfer::RequestBuffer::new(len));
         match wait_in(&mut q, timeout) {
             None => Got::Late,
@@ -1098,23 +1310,43 @@ impl Bot {
     }
 
     fn clear(&self, ep: u8) {
-        if let Err(e) = self.iface.clear_halt(ep) {
-            log(&format!("clearing endpoint {ep:#04x} failed: {e}"));
+        match &self.link {
+            Link::Library(i) => {
+                if let Err(e) = i.clear_halt(ep) {
+                    log(&format!("clearing endpoint {ep:#04x} failed: {e}"));
+                }
+            }
+            Link::Direct(d) => {
+                let r = d.clear(ep);
+                if r != 0 {
+                    log(&format!("clearing endpoint {ep:#04x} failed: {r:#x}"));
+                }
+            }
         }
     }
 
     /// Bulk-Only Mass Storage Reset, then clear both endpoints (BOT 5.3.4).
     fn reset_recovery(&self, why: &str) {
         log(&format!("reset recovery ({why})"));
-        let reset = nusb::transfer::Control {
-            control_type: nusb::transfer::ControlType::Class,
-            recipient: nusb::transfer::Recipient::Interface,
-            request: 0xff,
-            value: 0,
-            index: self.number as u16,
-        };
-        if let Err(e) = self.iface.control_out_blocking(reset, &[], Duration::from_secs(5)) {
-            log(&format!("mass storage reset failed: {e}"));
+        match &self.link {
+            Link::Library(i) => {
+                let reset = nusb::transfer::Control {
+                    control_type: nusb::transfer::ControlType::Class,
+                    recipient: nusb::transfer::Recipient::Interface,
+                    request: 0xff,
+                    value: 0,
+                    index: self.number as u16,
+                };
+                if let Err(e) = i.control_out_blocking(reset, &[], Duration::from_secs(5)) {
+                    log(&format!("mass storage reset failed: {e}"));
+                }
+            }
+            Link::Direct(d) => {
+                let r = d.class_out(0xff, self.number as u16);
+                if r != 0 {
+                    log(&format!("mass storage reset failed: {r:#x}"));
+                }
+            }
         }
         std::thread::sleep(Duration::from_millis(100));
         self.clear(self.ep_in);
@@ -1324,6 +1556,25 @@ impl Handle {
             log(&format!("configuration {now} is active"));
             return;
         }
+        self.choose_configuration(now);
+    }
+
+    /// Choose the configuration again even if one is active. When macOS
+    /// takes its drivers off a device in place (macOS 26), the interfaces
+    /// left behind were made for its own driver and won't open for anyone
+    /// else ("no resources"); setting the configuration afresh makes new ones.
+    fn configure_afresh(&self) {
+        let mut now = 0u8;
+        let r = unsafe { (self.vt().get_configuration)(self.this(), &mut now) };
+        if r == 0 && now != 0 {
+            let z = unsafe { (self.vt().set_configuration)(self.this(), 0) };
+            log(&format!("configuration {now} was active; unconfigured the device to start afresh: {z:#x}"));
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        self.choose_configuration(now);
+    }
+
+    fn choose_configuration(&self, now: u8) {
         let mut desc: *const u8 = std::ptr::null();
         let value = if unsafe { (self.vt().get_configuration_descriptor)(self.this(), 0, &mut desc) } == 0 && !desc.is_null() {
             unsafe { *desc.add(5) }
@@ -1550,11 +1801,14 @@ impl Captured {
                     let now: Vec<String> = usb_devices_at(self.location).iter().map(|s| format!("{:#x}: {}", s.id(), drivers_of(s))).collect();
                     log(&format!("connecting, round {round}: {e}; entries on the port now: {now:?}"));
                     last = e;
-                    // Holding the whole device open may stop the interface
-                    // being opened on some macOS versions: let go of it and
-                    // let the USB library open it itself next time.
-                    if round == 1 {
-                        self.handle.close();
+                    match round {
+                        // The interface left behind may still belong to
+                        // macOS's removed driver: make fresh ones.
+                        1 => self.handle.configure_afresh(),
+                        // Holding the whole device open may stop the
+                        // interface being opened: let go of it.
+                        2 => self.handle.close(),
+                        _ => {}
                     }
                     // If a newer entry has turned up, use that one next time.
                     if let Some(newest) = usb_device_at(self.location) {
@@ -1627,19 +1881,37 @@ impl Captured {
         let mut tries = 0;
         if let Some(s) = usb_devices_at(self.location).iter().find(|s| s.id() == self.entry) {
             log(&format!("claiming interface {number} of entry {:#x} ({})", self.entry, drivers_of(s)));
+            log(&format!("step by step: {}", probe_interface(s, number as i64)));
         }
-        let iface = loop {
+        let link = loop {
             match device.claim_interface(number) {
-                Ok(i) => break i,
+                Ok(i) => {
+                    log("claimed it through the USB library");
+                    break Link::Library(i);
+                }
                 Err(e) if tries < 4 => {
                     tries += 1;
                     log(&format!("claiming interface {number} of entry {:#x}: {e}; trying again", self.entry));
                     std::thread::sleep(Duration::from_millis(300));
                 }
-                Err(e) => return Err(format!("Couldn't claim the recorder's interface: {e}")),
+                Err(e) => {
+                    // The library couldn't: open it directly through IOKit instead.
+                    log(&format!("the USB library couldn't claim it ({e}); opening it directly"));
+                    let Some(s) = usb_devices_at(self.location).into_iter().find(|s| s.id() == self.entry) else {
+                        return Err(format!("Couldn't claim the recorder's interface: {e}"));
+                    };
+                    let mut say = Vec::new();
+                    let own = OwnInterface::open(&s, number as i64, &mut say);
+                    log(&format!("directly: {}", say.join(", ")));
+                    match own {
+                        Some(o) if o.pipe(ep_in) != 0 && o.pipe(ep_out) != 0 => break Link::Direct(o),
+                        Some(_) => return Err(format!("Couldn't claim the recorder's interface: {e} (and opened directly, its endpoints weren't found)")),
+                        None => return Err(format!("Couldn't claim the recorder's interface: {e} (directly: {})", say.last().cloned().unwrap_or_default())),
+                    }
+                }
             }
         };
-        let mut bot = Bot { iface, number, ep_in, ep_out, tag: 0 };
+        let mut bot = Bot { link, number, ep_in, ep_out, tag: 0 };
         // A fresh device usually reports "power on / reset" once; asking
         // until it's ready clears that.
         for n in 1..=5 {

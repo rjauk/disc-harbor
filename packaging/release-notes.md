@@ -1,11 +1,15 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.17
+## What's new in 0.1.18
+
+- **Hi-MD writing on a Mac: opening the recorder's connection.** 0.1.17 took the recorder over and gave the disc back properly, but macOS then refused to open the recorder's data connection ("no resources", error -536870210). The helper now tries three ways, one after another: as before, with a backup that opens the connection directly through macOS instead of through the USB library; then after setting up the recorder's USB configuration afresh, in case the connection still belonged to macOS's own removed driver; then after letting go of the device. Each step's answer from macOS goes into the Hi-MD log, so if it still fails, the log shows exactly which step refused.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.18 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
+
+## What was new in 0.1.17
 
 - **Hi-MD writing on a Mac: taking the recorder over, third try.** The 0.1.16 log showed what macOS 26 really does when Disc Harbor's helper takes the recorder over: the recorder stays the same USB device and macOS simply takes its own drivers off it. 0.1.16 was waiting for a new device that never came, and gave up with "macOS didn't hand the recorder over (it didn't re-enumerate)". The helper now also accepts the recorder once macOS's drivers have stayed off it for a moment, then connects to it. If connecting fails, it tries again after letting go of the device, in case holding the device stops its interface from being opened.
 - **The disc comes back after a failed take-over.** In 0.1.16, when the take-over failed, the recorder was left without its drivers, so the disc never mounted again until the recorder was unplugged. Now the helper always gives the recorder back to macOS.
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.17 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
 
 ## What was new in 0.1.16
 
