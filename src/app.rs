@@ -5605,8 +5605,16 @@ fn setup_style(ctx: &egui::Context) {
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive] {
         w.corner_radius = CornerRadius::same(4);
     }
-    ctx.set_visuals(v);
-    ctx.global_style_mut(|s| {
+    // Disc Harbor has one (dark) look. egui otherwise follows the computer's
+    // light/dark setting and these colours only replace the dark style, so on a
+    // computer in light mode (typical on a Mac) windows, text boxes and faint
+    // text came out in the light style, half light and half dark with little
+    // contrast. Fix the theme to dark, and give both styles the same colours in
+    // case anything still asks for the light one.
+    ctx.set_theme(egui::ThemePreference::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, v.clone());
+    ctx.set_visuals_of(egui::Theme::Light, v);
+    ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = Vec2::new(8.0, 6.0);
         s.spacing.button_padding = Vec2::new(10.0, 5.0);
     });

@@ -1,10 +1,16 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.15
+## What's new in 0.1.16
+
+- **Hi-MD writing on a Mac: taking the recorder over, second try.** In 0.1.15, LP2, LP4, ATRAC3plus and PCM still failed on a Mac with "Couldn't claim the recorder's interface" (MP3 was fine, because MP3 doesn't need the recorder's commands). macOS swaps the recorder for a fresh USB entry when Disc Harbor's helper takes it over, and the helper went on using the old entry, which was on its way out. Now it waits for the new one (up to 20 seconds) and uses that, tries again with whatever is newest if the first go fails, and notes in the Hi-MD log which entries were on the port and which macOS drivers were attached, so any remaining problem can be pinned down.
+- **Less seeking on a Mac while writing Hi-MD.** Each time the helper gives the recorder back, macOS mounts the disc afresh, and Spotlight and the file-events log used to read through it again. That was the repeated seeking you could hear. Disc Harbor now puts macOS's two standard "leave this disc alone" marker files on the disc (the recorder ignores them).
+- **The same dark look everywhere.** On a computer set to Light mode (usual on a Mac), some windows such as Help, text boxes and faint text came out in a light style among the dark panels, with little contrast. Disc Harbor now always uses its own dark colours, whatever the computer's setting.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.16 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
+
+## What was new in 0.1.15
 
 - **Hi-MD writing on a Mac, fixed.** In 0.1.14, writing PCM or ATRAC to a Hi-MD disc on a Mac stopped straight after the password with "Couldn't open the Hi-MD folder: Operation not permitted". macOS's privacy protection for removable discs applies even to the administrator: the writer, started as administrator, no longer had the permission you gave Disc Harbor to use the disc. Now the writer keeps running as you (with Disc Harbor's permission), and only a small USB helper runs as administrator, to take the recorder over for its commands and give it back. It never touches the disc's files. macOS still asks for the password once per batch. The helper's steps are copied into the Hi-MD log.
-
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.15 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
 
 ## What was new in 0.1.14
 

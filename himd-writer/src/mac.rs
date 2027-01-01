@@ -113,6 +113,8 @@ extern "C" {
     fn IOObjectRelease(o: IoObject) -> KernReturn;
     fn IOObjectConformsTo(o: IoObject, class: *const i8) -> i32;
     fn IORegistryEntryGetParentEntry(entry: IoObject, plane: *const i8, parent: *mut IoObject) -> KernReturn;
+    fn IORegistryEntryGetChildIterator(entry: IoObject, plane: *const i8, it: *mut IoObject) -> KernReturn;
+    fn IOObjectGetClass(o: IoObject, name: *mut i8) -> KernReturn;
     fn IORegistryEntryGetRegistryEntryID(entry: IoObject, id: *mut u64) -> KernReturn;
     fn IORegistryEntryCreateCFProperty(entry: IoObject, key: CfType, alloc: CfType, options: u32) -> CfType;
     fn IORegistryEntrySearchCFProperty(entry: IoObject, plane: *const i8, key: CfType, alloc: CfType, options: u32) -> CfType;
@@ -273,14 +275,22 @@ impl Service {
     }
 }
 
-/// The USB device on this port, if one is there now.
+/// The USB device on this port, if one is there now (the newest registry
+/// entry, if an old one is still on its way out).
 fn usb_device_at(location: u32) -> Option<Service> {
+    usb_devices_at(location).into_iter().max_by_key(|s| s.id())
+}
+
+/// Every registry entry for a USB device on this port (there can briefly be
+/// two while a device re-enumerates).
+fn usb_devices_at(location: u32) -> Vec<Service> {
     for class in [c"IOUSBHostDevice", c"IOUSBDevice"] {
         let mut it = 0;
         if unsafe { IOServiceGetMatchingServices(0, IOServiceMatching(class.as_ptr()), &mut it) } != 0 {
             continue;
         }
         let it = Service(it);
+        let mut found = Vec::new();
         loop {
             let s = unsafe { IOIteratorNext(it.0) };
             if s == 0 {
@@ -288,11 +298,62 @@ fn usb_device_at(location: u32) -> Option<Service> {
             }
             let s = Service(s);
             if number(s.0, "locationID") == Some(location as i64) {
-                return Some(s);
+                found.push(s);
             }
         }
+        if !found.is_empty() {
+            return found;
+        }
     }
-    None
+    Vec::new()
+}
+
+/// The IOKit class of an object ("IOUSBHostInterface").
+fn class_of(o: IoObject) -> String {
+    let mut name = [0i8; 128];
+    if unsafe { IOObjectGetClass(o, name.as_mut_ptr()) } != 0 {
+        return "?".into();
+    }
+    unsafe { CStr::from_ptr(name.as_ptr()) }.to_string_lossy().into_owned()
+}
+
+/// The objects directly below this one.
+fn children(o: IoObject) -> Vec<Service> {
+    let mut it = 0;
+    if unsafe { IORegistryEntryGetChildIterator(o, PLANE.as_ptr(), &mut it) } != 0 {
+        return Vec::new();
+    }
+    let it = Service(it);
+    let mut out = Vec::new();
+    loop {
+        let c = unsafe { IOIteratorNext(it.0) };
+        if c == 0 {
+            break;
+        }
+        out.push(Service(c));
+    }
+    out
+}
+
+/// What's attached to the device's interfaces: "interface 0: IOUSBMassStorageInterfaceNub"
+/// means macOS's own storage driver has it; "interface 0: no driver" means it's free.
+fn drivers_of(dev: &Service) -> String {
+    let mut parts = Vec::new();
+    for c in children(dev.0) {
+        let class = class_of(c.0);
+        if class.contains("Interface") {
+            let n = number(c.0, "bInterfaceNumber").unwrap_or(-1);
+            let below: Vec<String> = children(c.0).iter().map(|d| class_of(d.0)).collect();
+            parts.push(format!("interface {n}: {}", if below.is_empty() { "no driver".to_string() } else { below.join(", ") }));
+        } else {
+            parts.push(class);
+        }
+    }
+    if parts.is_empty() {
+        "no interfaces (not configured)".into()
+    } else {
+        parts.join("; ")
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -546,6 +607,24 @@ fn relay_log(path: &Path, stop: &AtomicBool, ended: &AtomicBool) {
     }
 }
 
+/// Ask macOS not to index the disc or keep a change log on it. Each time the
+/// recorder is handed back the disc mounts afresh, and Spotlight and the
+/// file-events log would otherwise read through it again (the seeking you hear).
+/// These are the two standard marker files macOS looks for; the recorder ignores them.
+fn quiet_disc(root: &Path) {
+    let mut done = Vec::new();
+    let never = root.join(".metadata_never_index");
+    if never.exists() || std::fs::write(&never, b"").is_ok() {
+        done.push("no Spotlight indexing");
+    }
+    let events = root.join(".fseventsd");
+    let no_log = events.join("no_log");
+    if no_log.exists() || (std::fs::create_dir_all(&events).is_ok() && std::fs::write(&no_log, b"").is_ok()) {
+        done.push("no file-events log");
+    }
+    log(&format!("  asked macOS to leave the disc alone: {}", if done.is_empty() { "couldn't write the marker files".to_string() } else { done.join(", ") }));
+}
+
 pub struct Drive {
     root: PathBuf,
     disk: RefCell<Disk>,
@@ -579,6 +658,7 @@ impl Drive {
         if disk.vendor != 0x054c && disk.vendor != 0x0411 {
             log("  note: not a Sony (or Buffalo) device; carrying on in case it's a recorder");
         }
+        quiet_disc(root);
         Ok(Drive {
             root: root.to_path_buf(),
             disk: RefCell::new(disk),
@@ -1250,28 +1330,41 @@ struct Captured {
     _device: Option<nusb::Device>,
     handle: Handle,
     location: u32,
+    /// The captured device's registry entry (the new one, after re-enumerating).
+    entry: u64,
 }
 
 /// Wait for the recorder to come back on its port after re-enumerating: a
-/// new registry entry, or the old one once it has been away. If it never
-/// seems to go, it's taken as it is after a few seconds.
+/// new registry entry (the old one can linger for a while as it goes), and
+/// then for the old one to be gone. Notes what's on the port each second.
+/// None if no new entry appears in time.
 fn wait_for_new(location: u32, old: u64, limit: Duration) -> Option<Service> {
     let start = Instant::now();
     let mut went = false;
-    let mut last = None;
+    let mut said = 0u64;
     while start.elapsed() < limit {
-        match usb_device_at(location) {
-            Some(s) if s.id() != old || went => {
-                log(&format!("device on the port again: entry {:#x} (was {old:#x}{})", s.id(), if went { ", it went away first" } else { "" }));
+        let all = usb_devices_at(location);
+        let ids: Vec<u64> = all.iter().map(|s| s.id()).collect();
+        let secs = start.elapsed().as_secs();
+        if secs >= said {
+            said = secs + 1;
+            log(&format!("  {:.1} s: entries on the port {:x?} (old {old:#x})", start.elapsed().as_secs_f32(), ids));
+        }
+        if all.is_empty() {
+            went = true;
+        }
+        let old_there = ids.contains(&old);
+        if let Some(s) = all.into_iter().filter(|s| s.id() != old).max_by_key(|s| s.id()) {
+            // A fresh entry: give the old one a moment to finish going.
+            if !old_there || start.elapsed() > Duration::from_secs(8) {
+                log(&format!(
+                    "device on the port again: entry {:#x} (was {old:#x}{}{})",
+                    s.id(),
+                    if went { ", it went away first" } else { "" },
+                    if old_there { ", the old entry is still there" } else { "" }
+                ));
                 return Some(s);
             }
-            Some(s) if start.elapsed() > Duration::from_secs(5) => last = Some(s),
-            Some(_) => {}
-            None => went = true,
-        }
-        if last.is_some() {
-            log("the recorder didn't seem to re-enumerate; carrying on with it as it is");
-            return last;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -1336,6 +1429,7 @@ impl Captured {
     fn capture(location: u32, dev: &Service) -> Result<Captured, (Kind, String)> {
         let other = |e: String| (Kind::Other, e);
         let old = dev.id();
+        log(&format!("before taking it over (entry {old:#x}): {}", drivers_of(dev)));
         let mut h = Handle::new(dev).map_err(other)?;
         let o = h.open();
         log(&format!("opened the USB device: {o:#x}{}", if o == EXCLUSIVE_ACCESS { " (shared: another client has it open)" } else { "" }));
@@ -1349,15 +1443,18 @@ impl Captured {
         if r != 0 {
             return Err(other(format!("macOS wouldn't hand the recorder over ({r:#x})")));
         }
-        let dev = wait_for_new(location, old, Duration::from_secs(15)).ok_or_else(|| other("The recorder didn't come back after being re-enumerated".into()))?;
-        log(&format!("back after {:.1} s, now captured", t.elapsed().as_secs_f32()));
+        let Some(dev) = wait_for_new(location, old, Duration::from_secs(20)) else {
+            log(&format!("no new entry appeared; what's there now: {:?}", usb_devices_at(location).iter().map(|s| format!("{:#x}: {}", s.id(), drivers_of(s))).collect::<Vec<_>>()));
+            return Err(other("macOS didn't hand the recorder over (it didn't re-enumerate). Unplug the recorder, plug it back in and try again".into()));
+        };
+        log(&format!("back after {:.1} s as entry {:#x}: {}", t.elapsed().as_secs_f32(), dev.id(), drivers_of(&dev)));
         let mut handle = Handle::new(&dev).map_err(other)?;
         let o = handle.open();
         log(&format!("opened the captured device: {o:#x}"));
         if handle.location() != Some(location) {
             log(&format!("note: the device now says port {:?}", handle.location()));
         }
-        let mut cap = Captured { bot: None, _device: None, handle, location };
+        let mut cap = Captured { bot: None, _device: None, handle, location, entry: dev.id() };
         if let Err(e) = cap.connect() {
             cap.give_back();
             return Err(other(e));
@@ -1368,14 +1465,50 @@ impl Captured {
     /// Configure the device and claim its mass-storage interface.
     fn connect(&mut self) -> Result<(), String> {
         self.handle.configure();
+        let mut last = String::new();
+        for round in 1..=4 {
+            match self.try_connect() {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    let now: Vec<String> = usb_devices_at(self.location).iter().map(|s| format!("{:#x}: {}", s.id(), drivers_of(s))).collect();
+                    log(&format!("connecting, round {round}: {e}; entries on the port now: {now:?}"));
+                    last = e;
+                    // If a newer entry has turned up, use that one next time.
+                    if let Some(newest) = usb_device_at(self.location) {
+                        if newest.id() != self.entry {
+                            log(&format!("switching to the newer entry {:#x}", newest.id()));
+                            if let Ok(mut h) = Handle::new(&newest) {
+                                log(&format!("opened it: {:#x}", h.open()));
+                                h.configure();
+                                self.handle = h;
+                                self.entry = newest.id();
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(1000));
+                }
+            }
+        }
+        Err(last)
+    }
+
+    /// One try at opening the captured entry with nusb and claiming its interface.
+    fn try_connect(&mut self) -> Result<(), String> {
         let start = Instant::now();
         let info = loop {
-            let found = nusb::list_devices().map_err(|e| format!("Couldn't list USB devices: {e}"))?.find(|d| d.location_id() == self.location);
-            if let Some(i) = found {
-                break i;
+            let all: Vec<nusb::DeviceInfo> = nusb::list_devices().map_err(|e| format!("Couldn't list USB devices: {e}"))?.filter(|d| d.location_id() == self.location).collect();
+            if let Some(i) = all.iter().find(|d| d.registry_entry_id() == self.entry) {
+                break i.clone();
             }
             if start.elapsed() > Duration::from_secs(5) {
-                return Err("The captured recorder isn't listed".into());
+                // Not listed under its entry: settle for whatever's on the port.
+                match all.into_iter().max_by_key(|d| d.registry_entry_id()) {
+                    Some(i) => {
+                        log(&format!("entry {:#x} isn't listed; using {:#x} on the same port", self.entry, i.registry_entry_id()));
+                        break i;
+                    }
+                    None => return Err("The captured recorder isn't listed".into()),
+                }
             }
             std::thread::sleep(Duration::from_millis(100));
         };
@@ -1412,10 +1545,10 @@ impl Captured {
         let iface = loop {
             match device.claim_interface(number) {
                 Ok(i) => break i,
-                Err(e) if tries < 10 => {
+                Err(e) if tries < 4 => {
                     tries += 1;
-                    log(&format!("claiming the interface: {e}; trying again"));
-                    std::thread::sleep(Duration::from_millis(200));
+                    log(&format!("claiming interface {number} of entry {:#x}: {e}; trying again", self.entry));
+                    std::thread::sleep(Duration::from_millis(300));
                 }
                 Err(e) => return Err(format!("Couldn't claim the recorder's interface: {e}")),
             }
