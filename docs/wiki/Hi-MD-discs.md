@@ -1,6 +1,6 @@
 # Hi-MD discs
 
-A Hi-MD recorder (such as the MZ-NH700, MZ-NH900, MZ-RH910, MZ-RH10, MZ-NH1 or MZ-RH1) in **Hi-MD mode**, with a 1 GB Hi-MD disc or a standard disc formatted as Hi-MD, shows up on the computer as a drive. Disc Harbor finds it and gives it a tab marked **Hi-MD mode**. You can see what's on the disc, write music to it, rename, move, group and delete its tracks, copy them back to the computer, and erase it, on **Windows, Linux and Mac** (on a Mac from version 0.1.18; before that only "MP3 as is").
+A Hi-MD recorder (such as the MZ-NH700, MZ-NH900, MZ-RH910, MZ-RH10, MZ-NH1 or MZ-RH1) in **Hi-MD mode**, with a 1 GB Hi-MD disc or a standard disc formatted as Hi-MD, shows up on the computer as a drive. Disc Harbor finds it and gives it a tab marked **Hi-MD mode**. You can see what's on the disc, write music to it, rename, move, group and delete its tracks, copy them back to the computer, and erase it, on **Windows, Linux and Mac** (on a Mac from version 0.1.19; before that only "MP3 as is").
 
 ![A Hi-MD disc in Disc Harbor, with the PCM record mode chosen](images/himd.png)
 
@@ -27,7 +27,7 @@ Select music in My Music, choose the mode and press **Send**, just as for Net MD
 
 - **Windows** asks for permission (admin) once for each batch written, because the recorder's sign-off goes through Windows' disc commands. "MP3 as is" needs no permission.
 - **Linux** usually opens the disc read-only. The first time you write, Disc Harbor asks for your password to make it writable. (`install.sh`'s permission rule covers Hi-MD recorders too.)
-- **Mac** (from version 0.1.18) asks for an administrator's password once for each batch written, erase or finish. macOS has no way to send a USB disc the recorder's sign-in commands while it's mounted, so the writer unmounts the disc for a few seconds, talks to the recorder directly, then hands it back to macOS, which mounts it again. That happens twice per batch (signing in before writing, and signing the disc afterwards), so the disc briefly disappears from Finder; the tracks themselves are written onto the mounted disc as usual. "MP3 as is" needs no password. Hi-MD writing on a Mac is brand new: try it first with a disc whose music you have elsewhere, and if anything goes wrong, the Hi-MD log (**Help › Open the Hi-MD log and backups**) has every step.
+- **Mac** (from version 0.1.19) asks for an administrator's password once for each batch written, erase or finish. macOS has no way to send a USB disc the recorder's sign-in commands while it's mounted, so the writer unmounts the disc for a few seconds, talks to the recorder directly, then hands it back to macOS, which mounts it again. That happens twice per batch (signing in before writing, and signing the disc afterwards), so the disc briefly disappears from Finder; the tracks themselves are written onto the mounted disc as usual. "MP3 as is" needs no password. Hi-MD writing on a Mac is brand new: try it first with a disc whose music you have elsewhere, and if anything goes wrong, the Hi-MD log (**Help › Open the Hi-MD log and backups**) has every step.
 
 At the end of each batch, Disc Harbor asks the recorder to confirm the disc ("Finishing the disc"). If that was ever interrupted, a **Finish the disc** button appears on the tab: it asks the recorder to confirm the disc as it is now.
 

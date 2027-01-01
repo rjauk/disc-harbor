@@ -1529,15 +1529,6 @@ impl Handle {
         r
     }
 
-    /// Stop holding the device open (it stays usable for re-enumerating).
-    fn close(&mut self) {
-        if self.opened {
-            let r = unsafe { (self.vt().close)(self.this()) };
-            log(&format!("let go of the USB device: {r:#x}"));
-            self.opened = false;
-        }
-    }
-
     fn location(&self) -> Option<u32> {
         let mut l = 0u32;
         (unsafe { (self.vt().get_location_id)(self.this(), &mut l) } == 0).then_some(l)
@@ -1763,22 +1754,36 @@ impl Captured {
         let t = Instant::now();
         let r = h.re_enumerate(CAPTURE);
         log(&format!("asked macOS to re-enumerate it and keep its drivers off: {r:#x}"));
-        drop(h);
         if r == NOT_PRIVILEGED {
             return Err((Kind::Root, "macOS only lets the administrator take a USB device over".into()));
         }
         if r != 0 {
             return Err(other(format!("macOS wouldn't hand the recorder over ({r:#x})")));
         }
+        // The connection that asked for the take-over is kept open: the
+        // take-over belongs to it (0.1.14-0.1.18 closed it straight away,
+        // and macOS then refused to open the recorder's interface).
         let Some(dev) = wait_for_capture(location, old, Duration::from_secs(20)) else {
             log(&format!("macOS's drivers stayed on; what's there now: {:?}", usb_devices_at(location).iter().map(|s| format!("{:#x}: {}", s.id(), drivers_of(s))).collect::<Vec<_>>()));
-            release_port(location);
+            let r = h.re_enumerate(RELEASE);
+            log(&format!("gave it back: {r:#x}"));
+            drop(h);
+            if r != 0 {
+                release_port(location);
+            }
             return Err(other("macOS didn't hand the recorder over (its drivers stayed on it). Unplug the recorder, plug it back in and try again".into()));
         };
         log(&format!("free after {:.1} s as entry {:#x}: {}", t.elapsed().as_secs_f32(), dev.id(), drivers_of(&dev)));
-        let mut handle = Handle::new(&dev).map_err(other)?;
-        let o = handle.open();
-        log(&format!("opened the captured device: {o:#x}"));
+        let handle = if dev.id() == old && h.opened {
+            log("taken over in place: carrying on with the same connection");
+            h
+        } else {
+            drop(h);
+            let mut handle = Handle::new(&dev).map_err(other)?;
+            let o = handle.open();
+            log(&format!("opened the captured device: {o:#x}"));
+            handle
+        };
         if handle.location() != Some(location) {
             log(&format!("note: the device now says port {:?}", handle.location()));
         }
@@ -1801,14 +1806,19 @@ impl Captured {
                     let now: Vec<String> = usb_devices_at(self.location).iter().map(|s| format!("{:#x}: {}", s.id(), drivers_of(s))).collect();
                     log(&format!("connecting, round {round}: {e}; entries on the port now: {now:?}"));
                     last = e;
-                    match round {
+                    if round == 1 {
                         // The interface left behind may still belong to
-                        // macOS's removed driver: make fresh ones.
-                        1 => self.handle.configure_afresh(),
-                        // Holding the whole device open may stop the
-                        // interface being opened: let go of it.
-                        2 => self.handle.close(),
-                        _ => {}
+                        // macOS's removed driver: make fresh ones. (The
+                        // connection stays open throughout: closing it would
+                        // end the take-over.)
+                        self.handle.configure_afresh();
+                        std::thread::sleep(Duration::from_millis(700));
+                        if let Some(s) = usb_devices_at(self.location).into_iter().find(|s| s.id() == self.entry) {
+                            if !drivers_off(&s) {
+                                log(&format!("macOS's driver took the fresh interface ({}); stopping here", drivers_of(&s)));
+                                return Err(format!("{last} (and macOS's own driver took the recorder back when it was set up afresh)"));
+                            }
+                        }
                     }
                     // If a newer entry has turned up, use that one next time.
                     if let Some(newest) = usb_device_at(self.location) {
