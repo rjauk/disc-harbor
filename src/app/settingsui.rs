@@ -190,9 +190,44 @@ impl App {
 
     fn settings_disc(&mut self, ui: &mut egui::Ui) {
         glass::section(ui, Icon::Label, "Track titles", ACCENT, |ui| {
-            if ui.checkbox(&mut self.settings.title_with_artist, "Title tracks as \"Artist - Title\"").changed() {
-                self.settings.save();
+            ui.label(
+                RichText::new(
+                    "How songs are named on the disc (MiniDisc players show one line per track). For an album by one \
+                     artist, the disc's title can say who it's by, so the songs only need their names.",
+                )
+                .size(11.5)
+                .color(DIM),
+            );
+            ui.add_space(4.0);
+            let choices = [
+                (library::TITLES_NAME, "Song name only", "\"Harbour Lights\""),
+                (
+                    library::TITLES_COMPILATIONS,
+                    "Song name, with the artist for compilations",
+                    "\"Harbour Lights\" on an album by one artist; \"The Night Ferries - Harbour Lights\" on a various-artists album",
+                ),
+                (library::TITLES_ARTIST, "Artist - Title on every song", "\"The Night Ferries - Harbour Lights\""),
+            ];
+            for (value, label, example) in choices {
+                let text = if value == library::TITLES_COMPILATIONS { format!("{label} (recommended)") } else { label.to_string() };
+                if ui.radio_value(&mut self.settings.disc_titles, value, text).changed() {
+                    self.settings.save();
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(22.0);
+                    ui.label(RichText::new(format!("For example {example}")).size(10.5).color(DIM));
+                });
             }
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(
+                    "A compilation is found from the tags (the compilation mark, or \"Various Artists\" as the album artist) \
+                     or from an album whose songs are by different artists. Hi-MD discs keep the artist separately, so this \
+                     is for standard MiniDiscs.",
+                )
+                .size(10.5)
+                .color(DIM),
+            );
         });
         glass::section(ui, Icon::Clock, "Long play (LP2 / LP4)", ACCENT, |ui| self.settings_encoder(ui));
         if cfg!(target_os = "macos") {

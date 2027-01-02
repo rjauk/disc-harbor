@@ -5,7 +5,7 @@
 - Check it's switched on, has a disc in, and is connected with a data USB cable (some cables only charge).
 - **Windows:** the first time, press **Set up USB driver** and choose **Yes** when Windows asks. If no button appears, press **USB devices**: the recorder shows as "Unknown device" (problem code 28) with a **Set up driver** button. See [Connecting a recorder](Connecting-a-recorder).
 - **Linux:** run `./install.sh` and accept the USB permission rule, then unplug the recorder and plug it in again.
-- **Mac:** quit any other MiniDisc program, and close any browser tab using Web MiniDisc, as only one program can use the recorder at a time. If the recorder shows up but "couldn't be opened", set **Settings › App and updates › Activity log** to **Everything, step by step**, press **Connect**, and attach `activity.log` to a bug report: it says exactly what failed.
+- **Mac:** quit any other MiniDisc program, and close any browser tab using the recorder, as only one program can use the recorder at a time. If the recorder shows up but "couldn't be opened", set **Settings › App and updates › Activity log** to **Everything, step by step**, press **Connect**, and attach `activity.log` to a bug report: it says exactly what failed.
 - Press **Connect** (or **Look for recorders**) again.
 - A Hi-MD recorder with a Hi-MD disc doesn't connect as Net MD: it appears as a drive with a **Hi-MD mode** tab. See [Hi-MD discs](Hi-MD-discs).
 - After plugging in, give it up to about 30 seconds: the recorder reads its disc first. **Find recorders** shows a "getting ready" card with a timer meanwhile.

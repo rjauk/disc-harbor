@@ -1,7 +1,7 @@
 //! Writing tracks to a Hi-MD disc (recorder in Hi-MD mode, mounted as a drive).
 //!
 //! Ported from the open-source himd-js library by asivery (GPL-2.0-only),
-//! the library behind Web MiniDisc Pro. It builds on the linux-minidisc
+//! which builds on the linux-minidisc
 //! project's documentation of the Hi-MD format.
 //!
 //! Steps for each batch:

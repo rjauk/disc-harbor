@@ -29,7 +29,13 @@ Disc Harbor remembers your music between runs.
 
 ### Track titles
 
-**Title tracks as "Artist - Title"**: the titles written to the disc include the artist. Handy for mixes and compilations.
+How songs are named on a standard MiniDisc. On an album by one artist, the disc's title can say who it's by, so the songs only need their names. Pick one:
+
+- **Song name only**: "Harbour Lights".
+- **Song name, with the artist for compilations** (recommended, and the starting choice): just the song's name, except for songs from a compilation, which become "Artist - Title" so you can see who sings each one.
+- **Artist - Title on every song**: "The Night Ferries - Harbour Lights".
+
+A song counts as being from a compilation when its tags say so (the compilation mark, or "Various Artists" as the album artist), or when its album in your library has songs by different artists. Songs picked on their own from a compilation still count. Hi-MD discs keep the artist separately, so this is for standard MiniDiscs.
 
 ### Long play (LP2 / LP4)
 

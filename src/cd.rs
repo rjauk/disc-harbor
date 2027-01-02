@@ -884,9 +884,8 @@ mod mac_text {
 }
 
 /// A Sony "ATRAC Audio Device" (a player that shows up as a drive, not a
-/// CD drive), from the drive's own identification: SonicStage's device
-/// monitor (SSAAD.exe, 0x404ec0) asks the drive (SCSI INQUIRY, 56 bytes)
-/// and takes it as one when the maker (bytes 8-15, NULs read as spaces) is
+/// CD drive), from the drive's own identification (SCSI INQUIRY, 56
+/// bytes): one when the maker (bytes 8-15, NULs read as spaces) is
 /// "Sony" and the product (bytes 16-31) starts with ATRACHD1, ATRACAD1 or
 /// ATRACAD2, ignoring case.
 #[allow(dead_code)]

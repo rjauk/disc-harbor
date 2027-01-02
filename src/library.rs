@@ -227,7 +227,9 @@ pub struct Settings {
     pub files: Vec<PathBuf>,
     /// Optional path to an ATRAC3 encoder (e.g. atracdenc) for LP2/LP4.
     pub encoder_path: String,
-    pub title_with_artist: bool,
+    /// How tracks are titled on a disc: TITLES_NAME, TITLES_COMPILATIONS
+    /// (the default) or TITLES_ARTIST.
+    pub disc_titles: u8,
     pub save_folder: Option<PathBuf>,
     /// My Music view: 0 = by artist (folders), 1 = all tracks in one list.
     pub library_view: u8,
@@ -298,7 +300,7 @@ impl Default for Settings {
             network: Vec::new(),
             files: Vec::new(),
             encoder_path: String::new(),
-            title_with_artist: true,
+            disc_titles: TITLES_COMPILATIONS,
             save_folder: None,
             library_view: 0,
             scan_on_start: false,
@@ -1042,6 +1044,66 @@ pub fn album_credit(lib: &[LibTrack], tracks: &[usize]) -> Option<(String, bool)
     Some(if various { (String::new(), true) } else { (a, false) })
 }
 
+/// Disc track titles: the song's name only.
+pub const TITLES_NAME: u8 = 0;
+/// The song's name, but "Artist - Title" for songs from a compilation.
+pub const TITLES_COMPILATIONS: u8 = 1;
+/// "Artist - Title" on every track.
+pub const TITLES_ARTIST: u8 = 2;
+
+/// A track's title on a disc, by the chosen rule (`compilation`: whether
+/// the song is from a compilation; see compilation_picks).
+pub fn disc_title(t: &LibTrack, rule: u8, compilation: bool) -> String {
+    let with_artist = match rule {
+        TITLES_ARTIST => true,
+        TITLES_COMPILATIONS => compilation,
+        _ => false,
+    };
+    if with_artist && !unknown_artist(&t.artist) {
+        t.display_title()
+    } else {
+        t.title.clone()
+    }
+}
+
+/// For each of `picked` (indexes into the library): whether the song is
+/// from a compilation. Its whole album in the library is looked at, as in
+/// albums_of, so a song picked on its own still counts; a song with no
+/// album counts only when its tags say so.
+pub fn compilation_picks(lib: &[LibTrack], picked: &[usize]) -> Vec<bool> {
+    use std::collections::{HashMap, HashSet};
+    let key = |t: &LibTrack| (artist_sort_key(t.album.trim()), album_folder(t));
+    let tagged = |t: &LibTrack| t.compilation || crate::cleanup::is_various_artist(&t.album_artist);
+    let wanted: HashSet<(String, String)> =
+        picked.iter().filter_map(|i| lib.get(*i)).filter(|t| !t.album.trim().is_empty()).map(key).collect();
+    if wanted.is_empty() {
+        return picked.iter().map(|i| lib.get(*i).is_some_and(tagged)).collect();
+    }
+    let mut albums: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    for (i, t) in lib.iter().enumerate() {
+        if t.album.trim().is_empty() {
+            continue;
+        }
+        let k = key(t);
+        if wanted.contains(&k) {
+            albums.entry(k).or_default().push(i);
+        }
+    }
+    let comp: HashMap<(String, String), bool> =
+        albums.into_iter().map(|(k, tracks)| (k, album_credit(lib, &tracks).is_some_and(|(_, c)| c))).collect();
+    picked
+        .iter()
+        .map(|i| {
+            let Some(t) = lib.get(*i) else { return false };
+            if t.album.trim().is_empty() {
+                tagged(t)
+            } else {
+                comp.get(&key(t)).copied().unwrap_or(false)
+            }
+        })
+        .collect()
+}
+
 /// An artist's main name for grouping: guests ("feat. ...") left out.
 fn main_artist(a: &str) -> String {
     if unknown_artist(a) {
@@ -1373,6 +1435,54 @@ pub fn gapless_runs(tracks: &[&LibTrack]) -> Vec<Option<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disc_titles_have_the_artist_only_where_chosen() {
+        let t = |dir: &str, n: u32, title: &str, artist: &str, album: &str| LibTrack {
+            path: Some(PathBuf::from(format!("/music/{dir}/{n:02} {title}.flac"))),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            disc_no: 1,
+            track_no: n,
+            secs: 200.0,
+            kind: "FLAC".into(),
+            atrac: None,
+            size: 1,
+            mtime: 1,
+            tags_v: TAGS_VERSION,
+            album_artist: String::new(),
+            compilation: false,
+        };
+        let mut tagged = t("Loose", 1, "Tagged", "Dee", "");
+        tagged.compilation = true;
+        let lib = vec![
+            // An album by one artist (a guest on one song).
+            t("Ferries", 1, "Harbour Lights", "The Night Ferries", "Tides"),
+            t("Ferries", 2, "Low Water", "The Night Ferries feat. Ana", "Tides"),
+            t("Ferries", 3, "Moorings", "The Night Ferries", "Tides"),
+            // An album of songs by different artists, with no compilation tag.
+            t("Mix", 1, "First", "Ana", "Summer Mix"),
+            t("Mix", 2, "Second", "Bo", "Summer Mix"),
+            t("Mix", 3, "Third", "Cy", "Summer Mix"),
+            // Songs with no album: one tagged as from a compilation.
+            t("Loose", 2, "Single", "Eve", ""),
+            tagged,
+        ];
+        // Picked on its own, a compilation song still counts as one.
+        let picked = [1, 4, 6, 7];
+        assert_eq!(compilation_picks(&lib, &picked), [false, true, false, true]);
+        let comp = compilation_picks(&lib, &picked);
+        let titles = |rule| picked.iter().zip(&comp).map(|(i, c)| disc_title(&lib[*i], rule, *c)).collect::<Vec<_>>();
+        assert_eq!(titles(TITLES_NAME), ["Low Water", "Second", "Single", "Tagged"]);
+        assert_eq!(titles(TITLES_COMPILATIONS), ["Low Water", "Bo - Second", "Single", "Dee - Tagged"]);
+        assert_eq!(titles(TITLES_ARTIST), ["The Night Ferries feat. Ana - Low Water", "Bo - Second", "Eve - Single", "Dee - Tagged"]);
+        // No artist known: just the name, whatever the rule.
+        assert_eq!(disc_title(&t("X", 1, "Song", "Unknown Artist", ""), TITLES_ARTIST, true), "Song");
+        // Settings saved before this choice existed get the new default.
+        let old: Settings = serde_json::from_str(r#"{"title_with_artist": true}"#).unwrap();
+        assert_eq!(old.disc_titles, TITLES_COMPILATIONS);
+    }
 
     #[test]
     fn a_check_shows_new_and_changed_tracks_as_they_come() {

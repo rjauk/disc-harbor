@@ -327,6 +327,11 @@ pub struct App {
 
     library: Vec<LibTrack>,
     lib_sel: BTreeSet<usize>,
+    /// Whether the selection has songs from a compilation, and for which
+    /// selection (a hash of it and the library's size) that was worked out.
+    sel_comp: Option<(u64, bool)>,
+    /// On a Mac: the button whose release mac_right_clicks still drops.
+    mac_click: Option<egui::PointerButton>,
     lib_anchor: Option<usize>,
     lib_filter: String,
     lib_sort: u8,
@@ -470,6 +475,8 @@ impl App {
             settings,
             library: Vec::new(),
             lib_sel: BTreeSet::new(),
+            sel_comp: None,
+            mac_click: None,
             lib_anchor: None,
             lib_filter: String::new(),
             lib_sort: 0,
@@ -670,6 +677,13 @@ impl App {
             app.showing_samples = true;
             app.lib_sel.extend([3, 4]);
             app.expanded.insert("mira okafor".into());
+            if std::env::var_os("DISC_HARBOR_PREVIEW_COMPILATION").is_some() {
+                // A sample album tagged as a compilation, so the send column
+                // offers "Artist - Title" for it.
+                for t in app.library.iter_mut().filter(|t| t.album == "Static Bloom") {
+                    t.compilation = true;
+                }
+            }
             if std::env::var_os("DISC_HARBOR_PREVIEW_TABS").is_some() {
                 // Preview of several recorders in tabs (two pretend ones, one Hi-MD drive).
                 let a = app.open_demo();
@@ -2450,7 +2464,8 @@ impl App {
         // Collected first, so tracks that follow on in an album can be marked
         // to go gapless before any is sent.
         let mut ready: Vec<(library::LibTrack, SendJob)> = Vec::new();
-        for i in ids {
+        let comps = library::compilation_picks(&self.library, &ids);
+        for (i, from_comp) in ids.into_iter().zip(comps) {
             let Some(t) = self.library.get(i).cloned() else { continue };
             // Once one track doesn't fit, the rest are left out too, so the
             // disc keeps the order they were picked in.
@@ -2478,7 +2493,7 @@ impl App {
                 ));
                 continue;
             }
-            let title = if self.settings.title_with_artist { t.display_title() } else { t.title.clone() };
+            let title = library::disc_title(&t, self.settings.disc_titles, from_comp);
             let job = SendJob {
                 id: self.next_id,
                 path: t.path.clone(),
@@ -3758,9 +3773,9 @@ impl App {
         } else {
             sel.iter().map(|t| t.secs).sum::<f64>() * self.himd_mode.bytes_per_sec()
         };
-        ui.label(RichText::new(format!("{n} selected")).color(TEXT));
+        let others = sel.iter().filter(|t| !is_mp3(t)).count();
+        self.selected_line(ui, n);
         if mp3_mode {
-            let others = sel.iter().filter(|t| !is_mp3(t)).count();
             if others > 0 {
                 ui.label(RichText::new(format!("{others} not MP3 (left out)")).size(11.0).color(AMBER))
                     .on_hover_text("\"MP3 as is\" only takes MP3 files. Send the others in PCM or an ATRAC format.");
@@ -3786,6 +3801,75 @@ impl App {
                    for live albums, DJ mixes and albums whose songs flow together. In LP2 and LP4 the album is encoded as one piece first, so \
                    its first track takes longer to start. Off: every track is sent on its own.";
         if ui.checkbox(&mut self.settings.gapless, RichText::new("Gapless albums").size(12.0)).on_hover_text(tip).changed() {
+            self.settings.save();
+        }
+    }
+
+    /// Whether the selected music has songs from a compilation (worked out
+    /// again only when the selection or the library changes).
+    fn selection_has_compilation(&mut self) -> bool {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.lib_sel.hash(&mut h);
+        self.library.len().hash(&mut h);
+        let key = h.finish();
+        if let Some((k, v)) = self.sel_comp {
+            if k == key {
+                return v;
+            }
+        }
+        let picked: Vec<usize> = self.lib_sel.iter().copied().collect();
+        let v = library::compilation_picks(&self.library, &picked).into_iter().any(|c| c);
+        self.sel_comp = Some((key, v));
+        v
+    }
+
+    /// "N selected", centred in the send column, with a small x that clears
+    /// the selection (only when something is selected).
+    fn selected_line(&mut self, ui: &mut egui::Ui, n: usize) {
+        let text = RichText::new(format!("{n} selected")).color(TEXT);
+        if n == 0 {
+            ui.label(text);
+            return;
+        }
+        let galley = egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
+        let btn = 20.0;
+        let gap = 4.0;
+        let total = galley.size().x + gap + btn;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
+            ui.label(text);
+            let (rect, r) = ui.allocate_exact_size(Vec2::splat(btn), Sense::click());
+            let r = r.on_hover_text("Clear the selection").on_hover_cursor(egui::CursorIcon::PointingHand);
+            let p = ui.painter();
+            if r.hovered() {
+                p.circle_filled(rect.center(), 9.5, glass::GLASS_HOVER);
+            }
+            Icon::Close.paint(p, Rect::from_center_size(rect.center(), Vec2::splat(11.0)), if r.hovered() { TEXT } else { DIM });
+            if r.clicked() {
+                self.lib_sel.clear();
+                self.lib_anchor = None;
+            }
+        });
+    }
+
+    /// The send column's "Artist - Title" switch, shown when the selection
+    /// has songs from a compilation (and the titles aren't set to always
+    /// have the artist).
+    fn compilation_toggle(&mut self, ui: &mut egui::Ui) {
+        if self.lib_sel.is_empty() {
+            return;
+        }
+        if self.settings.disc_titles == library::TITLES_ARTIST || !self.selection_has_compilation() {
+            return;
+        }
+        let tip = "Some of the selected songs are from a compilation (an album by various artists). Ticked: they're titled \
+                   \"Artist - Title\" on the disc, so you can see who sings each one. Songs from other albums keep just their name. \
+                   Settings › Sending to disc has more choices.";
+        let mut on = self.settings.disc_titles == library::TITLES_COMPILATIONS;
+        if ui.checkbox(&mut on, RichText::new("Artist - Title for compilation songs").size(12.0)).on_hover_text(tip).changed() {
+            self.settings.disc_titles = if on { library::TITLES_COMPILATIONS } else { library::TITLES_NAME };
             self.settings.save();
         }
     }
@@ -3882,6 +3966,7 @@ impl App {
                         .color(DIM),
                     );
                     self.gapless_toggle(ui);
+                    self.compilation_toggle(ui);
                     ui.add_space(12.0);
                     let n = self.lib_sel.len();
                     let enabled = n > 0 && self.connected() && self.dev.disc.is_some();
@@ -3897,7 +3982,7 @@ impl App {
                     // In the chosen mode's playing time, so switching modes updates it.
                     let f = self.mode.disc_factor();
                     let need = self.selected_secs() / f;
-                    ui.label(RichText::new(format!("{n} selected")).color(TEXT));
+                    self.selected_line(ui, n);
                     ui.label(RichText::new(format!("needs {}", fmt_time(need))).size(12.0).color(DIM));
                     if let Some(d) = &self.dev.disc {
                         let free = (d.left_secs - self.pending_secs()) / f;
@@ -4494,8 +4579,7 @@ impl App {
                     egui::Label::new(
                         RichText::new(format!(
                             "{kind}\n\nDisc Harbor doesn't choose the mode: the recorder decides when a disc goes in and shows up on USB either as a Net MD device \
-                             (standard discs in MD format) or as a Hi-MD drive (1 GB Hi-MD discs, and standard discs formatted as Hi-MD). \
-                             Web MiniDisc Pro and SonicStage work the same way."
+                             (standard discs in MD format) or as a Hi-MD drive (1 GB Hi-MD discs, and standard discs formatted as Hi-MD)."
                         ))
                         .size(12.0)
                         .color(TEXT),
@@ -5583,10 +5667,45 @@ impl App {
     }
 }
 
+/// Right-clicks as a Mac makes them. Control-click (a one-button mouse, or
+/// a trackpad without "Secondary click") counts as a right-click. And a
+/// right-click counts as soon as the button goes down: its release is sent
+/// straight after the press, and the real release (whenever it comes, if it
+/// does) is dropped, so a menu opens even when the Mac doesn't pass the
+/// release on. `swallow` is the button whose release is still to be dropped.
+fn mac_right_clicks(events: &mut Vec<egui::Event>, swallow: &mut Option<egui::PointerButton>) {
+    use egui::PointerButton::{Primary, Secondary};
+    let mut out = Vec::with_capacity(events.len() + 1);
+    for mut e in events.drain(..) {
+        if let egui::Event::PointerButton { pos, button, pressed, modifiers } = &mut e {
+            let control_click = *button == Primary && modifiers.ctrl && !modifiers.mac_cmd && !modifiers.command;
+            if *pressed && (*button == Secondary || control_click) {
+                *swallow = Some(*button);
+                *button = Secondary;
+                modifiers.ctrl = false;
+                let release = egui::Event::PointerButton { pos: *pos, button: Secondary, pressed: false, modifiers: *modifiers };
+                out.push(e);
+                out.push(release);
+                continue;
+            }
+            if !*pressed && *swallow == Some(*button) {
+                *swallow = None;
+                continue;
+            }
+        }
+        out.push(e);
+    }
+    *events = out;
+}
+
 impl eframe::App for App {
-    /// For screenshots: `DISC_HARBOR_PREVIEW_POINTER=x,y` puts the mouse
-    /// there (to check what hovering shows).
+    /// On a Mac, right-clicks and Control-clicks open the menus (see
+    /// mac_right_clicks). For screenshots: `DISC_HARBOR_PREVIEW_POINTER=x,y`
+    /// puts the mouse there (to check what hovering shows).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if cfg!(target_os = "macos") {
+            mac_right_clicks(&mut raw_input.events, &mut self.mac_click);
+        }
         if self.shot.is_none() {
             return;
         }
@@ -6227,6 +6346,36 @@ fn capacity_bar(ui: &mut egui::Ui, disc: &DiscInfo, pending: f64, selected: f64,
 #[cfg(test)]
 mod tests {
     use super::fmt_total;
+
+    #[test]
+    fn mac_right_clicks_and_control_clicks_open_menus() {
+        use eframe::egui::{Event, Modifiers, PointerButton as B, Pos2};
+        let ev = |button, pressed, modifiers| Event::PointerButton { pos: Pos2::new(5.0, 5.0), button, pressed, modifiers };
+        let buttons = |v: &[Event]| -> Vec<(B, bool)> {
+            v.iter().filter_map(|e| if let Event::PointerButton { button, pressed, .. } = e { Some((*button, *pressed)) } else { None }).collect()
+        };
+        let mut swallow = None;
+        // A right press is a whole right-click at once; the later release is dropped.
+        let mut v = vec![ev(B::Secondary, true, Modifiers::NONE)];
+        super::mac_right_clicks(&mut v, &mut swallow);
+        assert_eq!(buttons(&v), [(B::Secondary, true), (B::Secondary, false)]);
+        let mut v = vec![ev(B::Secondary, false, Modifiers::NONE)];
+        super::mac_right_clicks(&mut v, &mut swallow);
+        assert!(v.is_empty());
+        // Control-click is a right-click, even if Control is let go first.
+        let mut v = vec![ev(B::Primary, true, Modifiers::CTRL)];
+        super::mac_right_clicks(&mut v, &mut swallow);
+        assert_eq!(buttons(&v), [(B::Secondary, true), (B::Secondary, false)]);
+        let mut v = vec![ev(B::Primary, false, Modifiers::NONE)];
+        super::mac_right_clicks(&mut v, &mut swallow);
+        assert!(v.is_empty());
+        // Plain and Command clicks are left alone.
+        for m in [Modifiers::NONE, Modifiers::MAC_CMD | Modifiers::COMMAND] {
+            let mut v = vec![ev(B::Primary, true, m), ev(B::Primary, false, m)];
+            super::mac_right_clicks(&mut v, &mut swallow);
+            assert_eq!(buttons(&v), [(B::Primary, true), (B::Primary, false)]);
+        }
+    }
 
     #[test]
     fn long_totals_fit_the_time_column() {

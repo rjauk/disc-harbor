@@ -1,17 +1,25 @@
 > **Beta software, free to use, with no support and no warranty.** Keep a backup of music you care about. Problems and ideas: [open an issue](https://github.com/rjauk/disc-harbor/issues/new/choose). See the [README](https://github.com/rjauk/disc-harbor#readme) for getting started.
 
-## What's new in 0.1.22
+## What's new in 0.1.23
+
+- **Track names that suit the album.** Songs now go onto a standard MiniDisc under their own name ("Harbour Lights"), since on an album by one artist the disc's title can say who it's by. Songs from a compilation (an album by various artists, found from the tags or from an album whose songs are by different artists) are named "Artist - Title". When your selection has compilation songs, **Artist - Title for compilation songs** appears under the record mode to switch that off for a send. **Settings › Sending to disc › Track titles** has three choices: song name only, song name with the artist for compilations (the starting choice), or "Artist - Title" on every song.
+- **Clear the selection.** A small **×** next to "N selected" in the middle column clears the songs you've picked.
+- **Copy and paste work.** Text can be copied from the app and pasted into its boxes (Ctrl+C / Ctrl+V, or Cmd on a Mac), and the **Copy** buttons (for the log and the Help page) now really put the text on the clipboard.
+- **Right-click on a Mac.** Right-clicking (a two-finger click, a mouse's right button, or Control-click) now opens the menus on tracks, albums and the disc.
+- The Help page and messages no longer mention other MiniDisc programs.
+
+Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.23 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
+
+## What was new in 0.1.22
 
 - **A new look.** Disc Harbor has been redesigned: frosted-glass panels float over a softly lit background with faint disc-track rings, and the recorder logo glows beside the title. Every button now has its own hand-drawn icon (a pencil to rename, a bin to delete, a paper plane to send, arrows to move tracks), and the big **Send** button and the status light glow. With no recorder connected, the right-hand panel shows a picture of the recorder with a disc on its way in.
 - **Clean up library, redesigned.** What to look for is now a row of tiles that light up when chosen. Before the first scan, the three steps (Scan, Tick what you want, Apply) are shown. Results are listed by kind with an icon and a ticked count beside each.
 - **Settings and Help, redesigned.** Both have a heading with an icon, tabs with icons, and each group in its own card with an icon badge. In Help, setup steps are numbered circles and every feature in "What it can do" has its own icon and Guide link. Close them with the × or Esc.
 - **Dialogs with icons.** Rename, delete, erase, the Recycle Bin warning, tag editing, the Label maker and the other windows show an icon for what they do, and their buttons have icons too.
 
-Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.22 is out (Windows and Linux, and on a Mac from 0.1.13 if Disc Harbor is in Applications). From 0.1.12 or older on a Mac, download the new `.dmg` and drag Disc Harbor onto Applications again.
-
 ## What was new in 0.1.21
 
-- **On a Mac, Hi-MD discs are "MP3 as is" and viewing only, by default.** Tests on macOS 26 showed that macOS doesn't let programs take the recorder over for its signing commands, even for the administrator. Without those, PCM, ATRAC3plus, LP2 and LP4 can't be written, and Platinum MD's Direct USB mode stalls the same way. So on a Mac those formats are no longer offered and there's no password prompt. You can still see Hi-MD discs, rename and edit their tracks, copy tracks back to the Mac, and write MP3 files as they are. Write the other formats from Windows or Linux.
+- **On a Mac, Hi-MD discs are "MP3 as is" and viewing only, by default.** Tests on macOS 26 showed that macOS doesn't let programs take the recorder over for its signing commands, even for the administrator. Without those, PCM, ATRAC3plus, LP2 and LP4 can't be written. So on a Mac those formats are no longer offered and there's no password prompt. You can still see Hi-MD discs, rename and edit their tracks, copy tracks back to the Mac, and write MP3 files as they are. Write the other formats from Windows or Linux.
 - **An experiment switch for newer macOS versions.** **Settings › Sending to disc › Experiment: Hi-MD Direct USB (Mac)** turns the Direct USB route back on, so it can be tried again when Apple releases new versions of macOS. It's off by default.
 
 ## What was new in 0.1.20
@@ -54,7 +62,7 @@ Updating from 0.1.5 or later: press **Update now** when Disc Harbor says 0.1.22 
 
 ## What was new in 0.1.12
 
-- **Net MD recorders connect on a Mac.** macOS leaves a recorder with no driver "unconfigured", so Disc Harbor could see it but not open it, and then kept opening a new tab for it every two seconds (a Sharp IM-DR400 on an M1 MacBook Air). Disc Harbor now chooses the recorder's USB configuration itself before connecting, as Web MiniDisc does, and recognises a recorder by its USB port on a Mac, so a recorder that restarts is no longer taken for a new one. If a recorder still can't be opened, the activity log now says exactly why (on every system).
+- **Net MD recorders connect on a Mac.** macOS leaves a recorder with no driver "unconfigured", so Disc Harbor could see it but not open it, and then kept opening a new tab for it every two seconds (a Sharp IM-DR400 on an M1 MacBook Air). Disc Harbor now chooses the recorder's USB configuration itself before connecting, and recognises a recorder by its USB port on a Mac, so a recorder that restarts is no longer taken for a new one. If a recorder still can't be opened, the activity log now says exactly why (on every system).
 
 ## What was new in 0.1.11
 

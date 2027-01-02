@@ -355,7 +355,7 @@ fn help_himd_about(ui: &mut egui::Ui) {
 }
 
 fn help_himd_talk(ui: &mut egui::Ui) {
-    para(ui, "Web MiniDisc Pro talks about \"restricted\" and \"unrestricted\" Hi-MD modes. Disc Harbor uses neither: it uses full Hi-MD access without exploits, the same approach as ElectronWMD. The recorder stays a normal Windows drive, and Sony's sign-in for the disc goes through Windows' own disc commands. Writing is not limited the way restricted mode is, and there is no firmware trick to load, no Zadig and no special \"HiMD\" USB device (VID 5341).");
+    para(ui, "Disc Harbor uses full Hi-MD access without exploits. The recorder stays a normal Windows drive, and Sony's sign-in for the disc goes through Windows' own disc commands. Writing isn't limited, and there is no firmware trick to load, no extra driver tool and no special \"HiMD\" USB device (VID 5341).");
     para(ui, "Windows asks once for permission (admin) when a batch is written; Linux asks for your password when it has opened the disc read-only.");
     para(ui, "On a Mac, Hi-MD discs take \"MP3 as is\" only, plus viewing, renaming, editing the track list and Save to PC. macOS has no way to send a mounted USB disc the recorder's sign-in commands, and taking the recorder over directly doesn't work on macOS 26: macOS refuses the connection even for the administrator. Write PCM and the ATRAC formats from Windows or Linux.");
     para(ui, "To try it on a newer macOS, turn on the Direct USB experiment in Settings > Sending to disc. Then the writer (after asking for an administrator's password) unmounts the disc for a few seconds, tries to talk to the recorder directly, and gives it back to macOS, which mounts it again. Every step goes into the Hi-MD log.");

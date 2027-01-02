@@ -32,6 +32,10 @@ For the Hi-MD formats (PCM, ATRAC3plus, Hi-MD LP2/LP4, MP3 as is) see [Hi-MD dis
 
 With it off, every track is sent on its own.
 
+## Track names on the disc
+
+Songs go onto the disc under their own name ("Harbour Lights"): on an album by one artist, the disc's title can say who it's by. When the music you've picked includes songs from a compilation (an album by various artists), **Artist - Title for compilation songs** appears under the record mode. Ticked (as it starts), those songs are named "Artist - Title" on the disc; other songs keep just their name. Untick it to use song names only. [Settings › Track titles](Settings#track-titles) has the same choice, plus "Artist - Title" on every song.
+
 ## While music is being sent
 
 The tracks waiting to be recorded appear in the disc's track list with their progress, and an estimate of the time left. You can keep browsing, listening and adding more.
@@ -39,7 +43,7 @@ The tracks waiting to be recorded appear in the disc's track list with their pro
 - The **x** next to a waiting track cancels just that track.
 - **Cancel all** stops the track being recorded and drops every track still waiting for that recorder.
 
-Track titles are written to the disc as "Title", or as "Artist - Title" if you turn that on in [Settings › Track titles](Settings#track-titles). MiniDisc titles hold letters, numbers and basic punctuation; accents are simplified.
+Track titles are written to the disc as described in [Track names on the disc](#track-names-on-the-disc). MiniDisc titles hold letters, numbers and basic punctuation; accents are simplified.
 
 ## Making a disc that plays in any MiniDisc player
 

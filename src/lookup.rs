@@ -24,8 +24,7 @@ pub struct Release {
     pub has_cover: bool,
 }
 
-/// The year of a release date ("2001-05-02", "2001"), the way SonicStage's
-/// MusicID link reads one (SsMidAccess.dll, 0x1001164b): the number at the
+/// The year of a release date ("2001-05-02", "2001"): the number at the
 /// start of the text, or nothing when there's no number.
 pub fn year_of(date: &str) -> String {
     let digits: String = date.trim().chars().take_while(|c| c.is_ascii_digit()).collect();

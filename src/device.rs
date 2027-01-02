@@ -278,7 +278,7 @@ fn usb_key_from(dbg: &str) -> String {
 
 /// macOS has no driver for a Net MD recorder, so it leaves it "unconfigured":
 /// it shows on USB, but none of its parts (interfaces) can be used, and
-/// opening it fails. Choose its first configuration, as Web MiniDisc does,
+/// opening it fails. Choose its first configuration,
 /// then wait for macOS to list its interfaces. True if it was needed.
 #[cfg(target_os = "macos")]
 fn configure_on_mac(key: &str) -> Result<bool, String> {
@@ -747,7 +747,7 @@ impl Worker {
                 let hint = if cfg!(target_os = "linux") {
                     " On Linux, your user needs permission to use the device - see Help."
                 } else if cfg!(target_os = "macos") {
-                    " On a Mac, quit any other MiniDisc program (or a browser tab using Web MiniDisc) first."
+                    " On a Mac, quit any other MiniDisc program (or a browser tab using the recorder) first."
                 } else {
                     ""
                 };
@@ -1020,8 +1020,8 @@ impl Worker {
         Ok(())
     }
 
-    /// Send several tracks in one secure session with the recorder, the way
-    /// Web MiniDisc does. Some recorders (Sony Hi-MD Walkmans in Net MD mode
+    /// Send several tracks in one secure session with the recorder, as the
+    /// Net MD protocol allows. Some recorders (Sony Hi-MD Walkmans in Net MD mode
     /// among them) reject a new session right after a track was written, so
     /// opening one per track made every track after the first fail.
     fn send_batch(&mut self, jobs: Vec<SendJob>) {
@@ -1322,7 +1322,7 @@ fn random8() -> [u8; 8] {
 }
 
 /// The open-source key block (EKB 26422642) that Net MD recorders accept,
-/// as used by the minidisc library, netmd-js and Web MiniDisc.
+/// as used by the minidisc library and netmd-js.
 const EKB_ID: i32 = 0x2642_2642;
 const EKB_ROOT_KEY: [u8; 16] = [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x0f, 0xed, 0xcb, 0xa9, 0x87, 0x65, 0x43, 0x21];
 const EKB_CHAINS: [[u8; 16]; 2] = [
